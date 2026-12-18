@@ -1,0 +1,354 @@
+/* ============================================================================
+   BiliLiveDanmakuRec · 外观主题
+   视觉语言对齐 D:/bilifansmedal：淡蓝灰底 + 纯白圆角卡片 + B 站粉强调 + 左侧竖导航。
+   只在 site.css / style.css 之后叠加，不改页面结构，靠覆盖变量 + 少量壳层样式实现。
+   深色不是另做一套设计，而是同一套规则的深色版。
+   ========================================================================== */
+
+:root{
+  /* 圆角：rounded-md=10 / rounded-lg=12 / rounded-xl=14 */
+  --radius:.75rem;
+
+  /* 中性面 */
+  --background:#f5f7fb;
+  --foreground:#1f2733;
+  --card:#ffffff;
+  --card-foreground:#1f2733;
+  --popover:#ffffff;
+  --popover-foreground:#1f2733;
+  --muted:#f1f4f9;
+  --muted-foreground:#77839a;
+  --secondary:#eef2f8;
+  --secondary-foreground:#1f2733;
+  --border:#e4e8f0;
+  --input:#e4e8f0;
+
+  /* 强调：B 站粉 */
+  --primary:#fb7299;
+  --primary-foreground:#ffffff;
+  --primary-suppl:#f45f8b;
+  --accent:#fff0f5;
+  --accent-foreground:#fb7299;
+  --ring:#fb7299;
+  --destructive:#dc2626;
+  --destructive-foreground:#ffffff;
+  --info:#3b82f6;
+  --info-foreground:#ffffff;
+
+  /* 类型 / 图表色：弹幕蓝、礼物橙、舰长紫、醒目留言红、表情紫 */
+  --chart-1:#fb7299;
+  --chart-2:#3b82f6;
+  --chart-3:#d97706;
+  --chart-4:#dc2626;
+  --chart-5:#7c3aed;
+
+  /* 侧栏 */
+  --sidebar:#ffffff;
+  --sidebar-foreground:#1f2733;
+  --sidebar-border:#e4e8f0;
+  --sidebar-accent:#fff0f5;
+  --sidebar-accent-foreground:#fb7299;
+
+  --shadow-soft:0 8px 28px rgba(31,39,51,.06);
+  --shadow-pop:0 12px 32px rgba(31,39,51,.16);
+  --scrollbar-thumb:#cdd6e4;
+  --scrollbar-thumb-hover:#adbacd;
+}
+
+html.dark{
+  --background:#121620;
+  --foreground:#e7ebf3;
+  --card:#1a1f2b;
+  --card-foreground:#e7ebf3;
+  --popover:#202632;
+  --popover-foreground:#e7ebf3;
+  --muted:#202635;
+  --muted-foreground:#97a2b6;
+  --secondary:#252c3a;
+  --secondary-foreground:#e7ebf3;
+  --border:#2c3341;
+  --input:#333b4b;
+
+  --primary:#fb7299;
+  --primary-foreground:#ffffff;
+  --primary-suppl:#ff87a9;
+  --accent:#2b2230;
+  --accent-foreground:#fb7299;
+  --ring:#fb7299;
+  --destructive:#f2555a;
+  --info:#5b9bf8;
+  --chart-2:#5b9bf8;
+  --chart-3:#f0a020;
+  --chart-5:#a78bfa;
+
+  --sidebar:#171c27;
+  --sidebar-foreground:#e7ebf3;
+  --sidebar-border:#262d3b;
+  --sidebar-accent:#2b2230;
+  --sidebar-accent-foreground:#fb7299;
+
+  --shadow-soft:0 8px 28px rgba(0,0,0,.3);
+  --shadow-pop:0 12px 32px rgba(0,0,0,.45);
+  --scrollbar-thumb:#3a4356;
+  --scrollbar-thumb-hover:#4b566c;
+}
+
+/* ---------- 基础 ---------- */
+html{
+  font-family:-apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei",
+              "PingFang SC", "Hiragino Sans GB", sans-serif;
+}
+body{ color:var(--foreground); }
+
+/* ---------- 外壳：左侧竖导航 + 右侧内容 ---------- */
+.shell{
+  display:grid;
+  grid-template-columns:228px minmax(0,1fr);
+  min-height:100dvh;
+  background:var(--background);
+}
+
+.sidebar{
+  position:sticky;
+  top:0;
+  height:100dvh;
+  display:flex;
+  flex-direction:column;
+  gap:22px;
+  padding:24px 16px 18px;
+  background:var(--sidebar);
+  border-right:1px solid var(--sidebar-border);
+}
+
+.brand{
+  display:flex;
+  align-items:center;
+  gap:11px;
+  padding:0 8px;
+  text-decoration:none;
+  color:inherit;
+}
+.brand-mark{
+  width:38px;height:38px;flex:none;
+  display:grid;place-items:center;
+  border-radius:12px;
+  background:linear-gradient(135deg,#fb7299,#ff9a76);
+  color:#fff;font-weight:700;font-size:18px;
+  box-shadow:0 6px 16px rgba(251,114,153,.28);
+}
+.brand-text strong{
+  display:block;font-size:13px;font-weight:700;letter-spacing:.1px;
+  color:var(--sidebar-foreground);
+}
+.brand-text span{
+  display:block;margin-top:1px;
+  font-size:10.5px;letter-spacing:.7px;text-transform:uppercase;
+  color:var(--muted-foreground);
+}
+
+.nav{
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  min-height:0;
+  overflow-y:auto;
+  scrollbar-width:thin;
+}
+.nav-item{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:10px 13px;
+  border-radius:10px;
+  font-size:13.5px;
+  font-weight:600;
+  color:var(--muted-foreground);
+  text-decoration:none;
+  white-space:nowrap;
+  transition:background .15s, color .15s;
+}
+.nav-item:hover{ background:var(--muted); color:var(--foreground); }
+.nav-item[data-active="1"]{
+  background:var(--accent);
+  color:var(--accent-foreground);
+}
+.nav-dot{
+  width:7px;height:7px;flex:none;
+  border-radius:50%;
+  background:currentColor;
+  opacity:.75;
+}
+.nav-sep{
+  margin:14px 0 6px;
+  padding:0 13px;
+  font-size:10.5px;
+  font-weight:600;
+  letter-spacing:.8px;
+  text-transform:uppercase;
+  color:color-mix(in oklab, var(--muted-foreground) 70%, transparent);
+}
+.nav-sep:first-child{ margin-top:2px; }
+
+.sidebar-foot{
+  margin-top:auto;
+  padding:12px;
+  border-radius:10px;
+  background:var(--muted);
+  font-size:12px;
+  line-height:1.6;
+  color:var(--muted-foreground);
+}
+.foot-stats{ display:flex; flex-direction:column; gap:3px; }
+.foot-stats > span{
+  display:flex; align-items:baseline; justify-content:space-between; gap:8px;
+  font-size:11.5px;
+}
+.foot-stats > span > span:last-child{ font-weight:600; color:var(--foreground); }
+.foot-row{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  margin-top:9px; padding-top:9px;
+  border-top:1px solid color-mix(in oklab, var(--border) 70%, transparent);
+}
+.build-tag{
+  display:inline-block;
+  padding:1px 8px;
+  border-radius:999px;
+  background:color-mix(in oklab, #64748b 12%, transparent);
+  color:var(--muted-foreground);
+  font-size:10.5px;
+  letter-spacing:.02em;
+}
+.tbtn{
+  display:grid;place-items:center;
+  width:28px;height:28px;flex:none;
+  border:1px solid var(--border);
+  border-radius:8px;
+  background:var(--card);
+  color:var(--muted-foreground);
+  transition:border-color .15s, color .15s;
+}
+.tbtn:hover{ border-color:var(--primary); color:var(--primary); }
+
+.content{ display:flex; flex-direction:column; min-width:0; }
+.main{
+  flex:1 1 auto;
+  width:100%;
+  max-width:none;            /* 不再限宽：大屏/缩放时内容区铺满，右侧不留大片空白 */
+  padding:28px 34px 40px;
+}
+.foot{
+  width:100%;
+  padding:0 34px 22px;
+  font-size:11.5px;
+  color:var(--muted-foreground);
+}
+.foot .foot-inner{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;
+  padding-top:12px;
+  border-top:1px solid color-mix(in oklab, var(--border) 70%, transparent);
+}
+
+/* ---------- 页头 ---------- */
+.main > h1:first-child,
+.main h1[class*="text-base"]{
+  font-size:21px;
+  font-weight:700;
+  letter-spacing:-.3px;
+  line-height:1.35;
+}
+.main > h1:first-child{ margin-bottom:10px; }
+
+/* ---------- 卡片：白色实底 + 柔和投影 ---------- */
+html:not(.dark) [class*="bg-card"]{ background-color:var(--card); }
+html.dark [class*="bg-card"]{ background-color:var(--card); }
+[class*="bg-card"][class*="rounded-xl"]{ box-shadow:var(--shadow-soft); }
+/* 卡片本身是半透明时，内层再出现 bg-card 就会糊成一片，这里把层级压住 */
+[class*="bg-card"][class*="rounded-xl"] [class*="bg-card"][class*="rounded-xl"]{ box-shadow:none; }
+
+/* ---------- 表格 ---------- */
+.main table{ border-collapse:collapse; }
+.main thead th{
+  background:var(--muted);
+  color:var(--muted-foreground);
+  font-weight:600;
+  font-size:11.5px;
+  letter-spacing:.02em;
+}
+.main thead th:first-child{ border-top-left-radius:8px; border-bottom-left-radius:8px; }
+.main thead th:last-child{ border-top-right-radius:8px; border-bottom-right-radius:8px; }
+.main tbody td{ border-bottom:1px solid color-mix(in oklab, var(--border) 60%, transparent); }
+.main tbody tr:last-child td{ border-bottom:0; }
+.main tbody tr:hover{ background:color-mix(in oklab, var(--accent) 45%, transparent); }
+
+/* ---------- 表单 ---------- */
+.main input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+.main select,
+.main textarea{
+  border-color:var(--border);
+  background-color:var(--card);
+  color:var(--foreground);
+}
+.main input:focus-visible,
+.main select:focus-visible,
+.main textarea:focus-visible{
+  outline:none;
+  border-color:color-mix(in oklab, var(--primary) 60%, var(--border));
+  box-shadow:0 0 0 3px color-mix(in oklab, var(--primary) 14%, transparent);
+}
+.main input::placeholder,
+.main textarea::placeholder{ color:color-mix(in oklab, var(--muted-foreground) 70%, transparent); }
+
+/* ---------- 弹幕行 / 统计块（style.css 的补色） ---------- */
+.evrow{ border-radius:6px; }
+.evrow:hover{ background:color-mix(in oklab, var(--accent) 55%, transparent); }
+.evrow .un{ color:var(--info); }
+.stat .v{ color:var(--foreground); }
+.stat.amber .v{ color:var(--chart-3); }
+mark{
+  background:color-mix(in oklab, var(--primary) 24%, transparent);
+  color:var(--foreground);
+}
+
+/* 封面占位：浅色下不要太灰 */
+html:not(.dark) .cover{ background:var(--muted); }
+html:not(.dark) .cover .ph{
+  background:repeating-linear-gradient(135deg, #eef1f7 0 8px, #f7f9fc 8px 16px);
+}
+
+/* ---------- 复选框 / 单选框跟着强调色走（默认是系统蓝） ---------- */
+input[type="checkbox"], input[type="radio"]{ accent-color:var(--primary); }
+
+/* ---------- 小徽标 / 胶囊 ---------- */
+[class*="rounded-full"][class*="border"]{ font-variant-numeric:tabular-nums; }
+
+/* ---------- 滚动条 ---------- */
+::-webkit-scrollbar{ width:8px; height:8px; }
+::-webkit-scrollbar-thumb{ background-color:var(--scrollbar-thumb); border-radius:9999px; }
+::-webkit-scrollbar-thumb:hover{ background-color:var(--scrollbar-thumb-hover); }
+
+/* ---------- 窄屏：侧栏变成顶部横条 ---------- */
+@media (max-width: 900px){
+  .shell{ display:block; }
+  .sidebar{
+    position:sticky; top:0; z-index:40;
+    height:auto; flex-direction:column; gap:10px;
+    padding:10px 12px;
+    border-right:0;
+    border-bottom:1px solid var(--sidebar-border);
+    backdrop-filter:blur(8px);
+  }
+  .brand{ padding:0; }
+  .brand-mark{ width:30px;height:30px;border-radius:9px;font-size:14px; }
+  .brand-text strong{ font-size:13px; }
+  .brand-text span{ display:none; }
+  .nav{ flex-direction:row; flex-wrap:wrap; gap:4px; overflow:visible; }
+  .nav-item{ padding:6px 10px; font-size:12.5px; border-radius:8px; }
+  .nav-dot, .nav-sep{ display:none; }
+  .sidebar-foot{ display:none; }
+  .main{ padding:18px 14px 30px; }
+  .foot{ padding:0 14px 16px; }
+}
+
+@media (max-width: 560px){
+  .main > h1:first-child, .main h1[class*="text-base"]{ font-size:18px; }
+}

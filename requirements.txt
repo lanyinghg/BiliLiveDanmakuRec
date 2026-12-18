@@ -1,0 +1,10 @@
+# 运行依赖（Python 3.11+，实测 3.13）
+# 安装：pip install -r requirements.txt
+
+duckdb>=1.0            # 索引与查询（webapp / build_index 的核心）
+websocket-client>=1.7  # 录制端 WS 连接
+brotli>=1.1            # 弹幕包解压（B 站用 brotli 压缩）
+msgpack>=1.0           # 站点原包解码（存量数据 / 原件归档）
+cryptography>=42       # 扫码登录的 RSA 加密
+qrcode>=7.4            # 扫码登录时在终端/网页画二维码
+pillow>=10             # 私信机器人生成图片

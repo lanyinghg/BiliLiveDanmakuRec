@@ -1,0 +1,36 @@
+# ---- 数据与运行时状态：绝不提交 ----
+data/
+recorder/data/
+recorder/config.json
+msgbot/config.json
+msgbot/state.json
+msgbot/*.log
+msgbot/*.pid
+msgbot/*.heartbeat
+
+# ---- 运行产物 ----
+_spill/
+_xml_import_*/
+异常场次.txt
+损坏场次清单.json
+room_uid_cache.json
+*.part
+*.new.parquet
+*.dropped
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# ---- 编辑器 / 系统 ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# ---- 手工备份 ----
+*.bak
+*.bak-*
+*.bak_*

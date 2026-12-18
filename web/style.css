@@ -1,0 +1,91 @@
+/* 只在原站样式之上补几处它没有的东西，颜色/间距全部沿用 site.css 的变量 */
+
+.navlink{
+  display:inline-flex;align-items:center;border-radius:.5rem;color:var(--muted-foreground);
+  transition:color .15s,background-color .15s;text-decoration:none;white-space:nowrap;
+}
+.navlink:hover{background:var(--muted);color:var(--foreground)}
+.navlink[data-active="1"]{background:color-mix(in oklab,var(--primary) 15%,transparent);color:var(--primary)}
+
+/* 封面固定 16:9，缺图时用斜纹占位，避免塌陷或裂图 */
+.cover{position:relative;aspect-ratio:16/9;width:100%;overflow:hidden;border-radius:.5rem;background:var(--muted);flex:none}
+.cover img{width:100%;height:100%;object-fit:cover;display:block}
+.cover .ph{
+  position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+  font-size:11px;color:var(--muted-foreground);
+  background:repeating-linear-gradient(135deg,var(--muted) 0 8px,transparent 8px 16px);
+}
+@media (min-width:640px){ .cover.sm-wide{width:10rem} }
+
+/* 弹幕行：时间 / 类型 / 昵称 / 内容 / 金额 / 删除
+   用 flex 而不是 grid：删除按钮不会因为没有对应列被挤到第二行（时间下面），
+   屏幕窄的时候只有「内容」列被压缩，金额和删除始终在右边同一行 */
+.evrow{display:flex;gap:10px;align-items:baseline;padding:6px 8px;border-radius:.375rem;font-size:13px}
+.evrow:hover{background:color-mix(in oklab,var(--muted) 60%,transparent)}
+.evrow .tm{flex:0 0 78px;color:var(--muted-foreground);font-size:11px;font-variant-numeric:tabular-nums}
+.evrow .tp{flex:0 0 74px;font-size:11px;font-weight:600;white-space:nowrap}
+.evrow .un{flex:0 0 132px;min-width:0;color:var(--info);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
+.evrow .un:hover{text-decoration:underline}
+.evrow .ms{flex:1 1 auto;min-width:0;word-break:break-word;color:var(--foreground)}
+.evrow .pr{flex:0 0 66px;text-align:right;color:var(--chart-3);font-size:12px;font-variant-numeric:tabular-nums}
+.evrow.enter{opacity:.55}
+@media (max-width:640px){
+  .evrow{gap:6px;font-size:12.5px}
+  .evrow .tm{flex-basis:56px}
+  .evrow .tp{flex-basis:52px}
+  .evrow .un{flex-basis:88px}
+  .evrow .pr{flex-basis:54px}
+}
+
+/* 统计小块 */
+.stat{display:flex;flex-direction:column;align-items:flex-end;min-width:52px}
+.stat .k{font-size:10.5px;color:var(--muted-foreground)}
+.stat .v{font-size:13.5px;font-weight:600;font-variant-numeric:tabular-nums}
+.stat.amber .v{color:var(--chart-3)}
+
+/* 网格卡片 */
+.cgrid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+
+/* 参数设置页：两列字段网格里占满整行的分组块（优先级面板 / 账号 / Cookie） */
+.cfg-span{grid-column:1 / -1}
+
+/* 弹幕搜索命中高亮 */
+mark{background:color-mix(in oklab,var(--primary) 30%,transparent);color:var(--foreground);
+  border-radius:3px;padding:0 2px}
+
+/* 输入框聚焦：原站靠组件自带的 focus 样式，这里补一条通用的 */
+input:focus, textarea:focus{ border-color: color-mix(in oklab, var(--primary) 60%, transparent); }
+
+/* ---------- 深色 / 浅色切换 ---------- */
+
+/* 原生滚动条、下拉、日期控件跟着主题走 */
+html{color-scheme:light}
+html.dark{color-scheme:dark}
+
+/* 按钮图标：深色时显示太阳（点一下切浅色），浅色时显示月亮 */
+.tbtn .i-sun{display:none}
+.tbtn .i-moon{display:block}
+html.dark .tbtn .i-sun{display:block}
+html.dark .tbtn .i-moon{display:none}
+
+/* 底色直接用变量，切换瞬时生效（加 transition 会让部分环境卡在过渡起始色） */
+html,body{background-color:var(--background)}
+
+/* 浅色下封面/头像的描边略深一点，边界更清楚 */
+html:not(.dark) .cover{box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--border) 70%,transparent)}
+
+/* 弹幕里的房间表情图 */
+img.emj{height:22px;max-width:72px;vertical-align:-6px;object-fit:contain;
+  display:inline-block;transition:transform .12s ease;cursor:zoom-in}
+img.emj:hover{transform:scale(2.4);transform-origin:left center;
+  position:relative;z-index:30}
+
+/* 场次「无数据」标记：Tailwind 那份 site.css 是预编译的，bg-destructive/90 没生成，
+   所以这两个标记写在手写样式里，不依赖工具类是否被扫到 */
+.badge-nodata{background:#c8263f;color:#fff}   /* 两个主题都用这档正红，深色下也够醒目 */
+.badge-nodata-soft{background:color-mix(in oklab,var(--destructive) 14%,transparent);color:var(--destructive)}
+
+/* 多列视图：自适应网格（宽屏 / 页面缩小时自动多排几列，铺满内容区不留空） */
+.view-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));align-items:start}
+.view-grid.narrow{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+@media (max-width:640px){ .view-grid,.view-grid.narrow{grid-template-columns:1fr} }

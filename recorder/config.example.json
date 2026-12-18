@@ -1,0 +1,15 @@
+{
+  "cookie": "",
+  "proxy": "",
+  "poll_interval": 15,
+  "max_rooms": 40,
+  "reconcile_start_limit": 6,
+  "prune_days": 5,
+  "discover": 0,
+  "discover_below": 20,
+  "discover_after_follow": 1,
+  "follow_wait_timeout": 120,
+  "history_fallback_after": 120,
+  "history_poll_interval": 15,
+  "history_retry_minutes": 30
+}

@@ -1,0 +1,14 @@
+# 统一换行：仓库里存 LF，Windows 检出时脚本按需转 CRLF
+* text=auto
+*.py   text eol=lf
+*.js   text eol=lf
+*.css  text eol=lf
+*.html text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.bat  text eol=crlf
+*.vbs  text eol=crlf
+*.cmd  text eol=crlf
+*.parquet binary
+*.duckdb  binary
+*.sqlite3 binary
