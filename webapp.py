@@ -1848,7 +1848,8 @@ class Db:
 
     def user_activity(self, uid: int, channel: int | None = None,
                       types: list[int] | None = None,
-                      offset: int = 0, limit: int = 300) -> dict:
+                      offset: int = 0, limit: int = 300,
+                      order: str = "desc") -> dict:
         """某个人在所有直播间里的互动记录（弹幕/礼物/舰长/SC/进场）。
 
         search_user 只给一个扁平列表，看不出「他去了几个直播间、一共花了多少」，
@@ -1862,30 +1863,34 @@ class Db:
         cond = " AND ".join(where)
 
         con = self._duck()
-        total = con.execute(
-            f"SELECT count(*) FROM v_events e WHERE {cond}").fetchone()[0]
-        cur = con.execute(f"""
-            SELECT e.ts, e.message, e.price, e.type, e.uname, e.uid,
-                   s.channel_name, s.title, s.channel_uid, e.live_key, s.live_id
-            FROM v_events e LEFT JOIN sessions s USING (live_key)
-            WHERE {cond} ORDER BY e.ts DESC LIMIT {int(limit)} OFFSET {int(offset)}""")
-        cols = [c[0] for c in cur.description]
-        items = self.current_names([dict(zip(cols, r)) for r in cur.fetchall()])
-
-        row = con.execute(f"""
-            SELECT count(DISTINCT e.channel), count(DISTINCT e.live_key),
+        # 数据源：全站查询改用文件清单（Read parquet 列表，省掉每次都现场 glob 13,800 个文件）。
+        src, sparams = self._src_sql(channel)
+        # count/(stats 汇总) 合成一个聚合查询（原来 3 条各自全扫）
+        agg = con.execute(f"""
+            SELECT count(*), count(DISTINCT e.channel), count(DISTINCT e.live_key),
                    min(e.ts), max(e.ts),
                    sum(CASE WHEN e.type = 0 THEN 1 ELSE 0 END),
                    sum(CASE WHEN e.type IN (1, 2, 3) THEN coalesce(e.price, 0) ELSE 0 END)
-            FROM v_events e WHERE {cond}""").fetchone()
+            FROM {src} e WHERE {cond}""", sparams).fetchone()
+        total = agg[0]
+        row = agg[1:]
+        _dir = "ASC" if str(order or "").lower() == "asc" else "DESC"
+        cur = con.execute(f"""
+            SELECT e.ts, e.message, e.price, e.type, e.uname, e.uid,
+                   s.channel_name, s.title, s.channel_uid, e.live_key, s.live_id
+            FROM {src} e LEFT JOIN sessions s USING (live_key)
+            WHERE {cond} ORDER BY e.ts {_dir} LIMIT {int(limit)} OFFSET {int(offset)}""", sparams)
+        cols = [c[0] for c in cur.description]
+        items = self.current_names([dict(zip(cols, r)) for r in cur.fetchall()])
+
         # 互动次数前十的主播（同一筛选条件：types）
         # 名字不能用 max()：历史场次里 channel_name 可能是 uid 占位（'4902572'），
         # 字典序数字 > 中文会挑中占位名。用最新场次的名字，再用 channels 表覆盖。
         cur2 = con.execute(f"""
             SELECT e.channel, arg_max(s.channel_name, s.start_ts) AS channel_name, count(*) AS cnt,
                    round(sum(CASE WHEN e.type IN (1, 2, 3) THEN coalesce(e.price, 0) ELSE 0 END), 2) AS paid
-            FROM v_events e LEFT JOIN sessions s USING (live_key)
-            WHERE {cond} GROUP BY e.channel ORDER BY cnt DESC LIMIT 10""")
+            FROM {src} e LEFT JOIN sessions s USING (live_key)
+            WHERE {cond} GROUP BY e.channel ORDER BY cnt DESC LIMIT 10""", sparams)
         top = [dict(zip([c[0] for c in cur2.description], r)) for r in cur2.fetchall()]
         # channels 表的名字是权威值（曾用名去重过的当前名），有就覆盖
         if top:
@@ -2413,7 +2418,7 @@ class RecDb:
             return 0
 
     def user_events(self, uid: int, limit: int = 300, offset: int = 0,
-                    types=None, channel: int | None = None) -> dict:
+                    types=None, channel: int | None = None, order: str = "desc") -> dict:
         """某人在录制场次里的互动，字段对齐 DuckDB 的 v_events。
 
         types/channel 必须和归档侧同口径过滤：否则选「礼物」时会把录制库里的
@@ -2436,12 +2441,13 @@ class RecDb:
             total = con.execute(
                 f"SELECT count(*) FROM events e JOIN sessions s ON s.live_key=e.live_key "
                 f"WHERE {where}", tuple(args)).fetchone()[0]
+            _dir = "ASC" if str(order or "").lower() == "asc" else "DESC"
             cur = con.execute(
                 "SELECT e.ts, e.type, e.uid, e.uname, e.message, e.price, e.cnt, e.emoji, "
                 "s.uid, s.uname, s.title, e.live_key "
                 "FROM events e JOIN sessions s ON s.live_key = e.live_key "
                 f"WHERE {where} "
-                "ORDER BY e.ts DESC LIMIT ? OFFSET ?",
+                f"ORDER BY e.ts {_dir} LIMIT ? OFFSET ?",
                 tuple(args) + (int(limit), int(offset)))
             items = [{
                 "ts": r[0], "type": r[1], "uid": r[2], "uname": r[3],
@@ -4596,6 +4602,132 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
+
+    def api_user_export(self, uid: int, g):
+        """导出某个用户在全部直播间的互动记录（归档索引 + 录制库中的实时场次）。
+
+        参数：fmt=jsonl|csv|txt（默认 csv）
+              types=0,1,2,3,4（逗号分隔，默认全部）
+              channel=主播 uid（可选）
+        文件名：用户互动记录_<uid>_<日期>.<ext>
+        """
+        import csv as _csv
+        import io
+
+        if not DB.has_index:
+            return self.send_json({"error": "还没有检索索引", "needIndex": True}, 409)
+        fmt = (g("fmt", "csv") or "csv").strip().lower()
+        if fmt not in ("jsonl", "csv", "txt"):
+            return self.send_json({"error": f"不支持的格式 {fmt}"}, 400)
+        types = [int(x) for x in g("types").split(",") if x.strip().lstrip("-").isdigit()]
+        ch = g("channel").strip()
+        ch_uid = int(ch) if ch.isdigit() else None
+        # 最多导出 5 万条（避免一次导出把内存吃光）
+        LIMIT = 50000
+        rows = []
+        try:
+            con = DB._duck()
+            where = [f"e.uid = {int(uid)}"]
+            if ch_uid:
+                where.append(f"e.channel = {int(ch_uid)}")
+            if types:
+                where.append("e.type IN (%s)" % ",".join(str(int(t)) for t in types))
+            cond = " AND ".join(where)
+            src, sparams = DB._src_sql(ch_uid)
+            cur = con.execute(f"""
+                SELECT e.ts, e.type, e.uid, e.uname, e.message, e.price, e.channel,
+                       s.channel_name, s.title, e.live_key, s.live_id
+                FROM {src} e LEFT JOIN sessions s USING (live_key)
+                WHERE {cond} ORDER BY e.ts DESC LIMIT {int(LIMIT)}""", sparams)
+            cols = [c[0] for c in cur.description]
+            rows = DB.current_names([dict(zip(cols, r)) for r in cur.fetchall()])
+        except Exception as e:
+            return self.send_json({"error": f"索引查询失败：{str(e)[:120]}"}, 500)
+        # 录制库里的实时场次（尚未归档的）
+        try:
+            con2 = RECDB._con()
+            w2 = ["e.uid=?", "coalesce(s.archived,0)=0"]
+            a2 = [int(uid)]
+            if ch_uid:
+                w2.append("s.uid=?"); a2.append(int(ch_uid))
+            if types:
+                w2.append("e.type IN (%s)" % ",".join(str(int(t)) for t in types))
+            cur2 = con2.execute(
+                "SELECT e.ts, e.type, e.uid, e.uname, e.message, e.price, s.uid, "
+                "s.uname, s.title, e.live_key FROM events e JOIN sessions s "
+                "ON s.live_key=e.live_key WHERE %s ORDER BY e.ts DESC LIMIT %d"
+                % (" AND ".join(w2), LIMIT), tuple(a2))
+            rec_rows = [{"ts": r[0], "type": r[1], "uid": r[2], "uname": r[3],
+                         "message": r[4], "price": r[5], "channel": r[6],
+                         "channel_name": r[7], "title": r[8], "live_key": r[9],
+                         "live_id": None} for r in cur2.fetchall()]
+            con2.close()
+            if rec_rows:
+                seen_ex = {(x.get("uid"), x.get("ts"), x.get("message"), x.get("type"))
+                           for x in rows}
+                for x in rec_rows:
+                    k = (x["uid"], x["ts"], x["message"], x["type"])
+                    if k in seen_ex:
+                        continue
+                    seen_ex.add(k)
+                    rows.append(x)
+            rows.sort(key=lambda x: int(x.get("ts") or 0), reverse=True)
+        except Exception:
+            pass
+
+        def _fmt_ts(ts):
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(ts or 0) / 1000))
+
+        def _who(r):
+            return r.get("uname") or str(r.get("uid") or "匿名")
+
+        buf = io.BytesIO()
+        if fmt == "jsonl":
+            for r in rows:
+                buf.write((json.dumps({
+                    "ts": int(r.get("ts") or 0), "time": _fmt_ts(r.get("ts")),
+                    "type": int(r.get("type") or 0),
+                    "typeName": TYPE_NAMES.get(int(r.get("type") or 0), ""),
+                    "uid": int(r.get("uid") or 0), "uname": r.get("uname") or "",
+                    "channel": r.get("channel"), "channel_name": r.get("channel_name") or "",
+                    "title": r.get("title") or "", "live_key": r.get("live_key"),
+                    "message": r.get("message") or "", "price": float(r.get("price") or 0),
+                }, ensure_ascii=False) + "\n").encode("utf-8"))
+            ctype = "application/x-ndjson; charset=utf-8"
+        elif fmt == "csv":
+            sbuf = io.StringIO()
+            w = _csv.writer(sbuf, lineterminator="\r\n")
+            w.writerow(["时间", "类型", "主播", "主播UID", "场次", "直播间标题", "内容", "价格(元)", "发言人", "发言人UID"])
+            for r in rows:
+                t = int(r.get("type") or 0)
+                w.writerow([_fmt_ts(r.get("ts")), TYPE_NAMES.get(t, t),
+                            r.get("channel_name") or "", r.get("channel") or "",
+                            r.get("live_id") or r.get("live_key") or "", r.get("title") or "",
+                            r.get("message") or "",
+                            f"{float(r.get('price') or 0):.2f}" if t in (1, 2, 3) else "",
+                            _who(r), int(r.get("uid") or 0)])
+            buf.write(b"\xef\xbb\xbf" + sbuf.getvalue().encode("utf-8"))
+            ctype = "text/csv; charset=utf-8"
+        else:  # txt
+            for r in rows:
+                t = int(r.get("type") or 0)
+                ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(int(r.get("ts") or 0) / 1000))
+                msg = (r.get("message") or "").replace("\r", " ").replace("\n", " ")
+                chn = r.get("channel_name") or ""
+                ttl = r.get("title") or ""
+                if t == 0:
+                    line = f"[{ts}] {_who(r)}: {msg}  @ {chn} {ttl}".rstrip()
+                elif t == 4:
+                    line = f"[{ts}] {_who(r)} 进入了直播间  @ {chn}".rstrip()
+                elif t in (1, 2, 3):
+                    line = f"[{ts}] {_who(r)} {TYPE_NAMES.get(t, '')} {msg} @ {chn} {ttl}".rstrip()
+                else:
+                    line = f"[{ts}] {_who(r)} {TYPE_NAMES.get(t, t)} {msg}".rstrip()
+                buf.write((line + "\n").encode("utf-8"))
+            ctype = "text/plain; charset=utf-8"
+        stamp = time.strftime("%Y-%m-%d")
+        fname = f"用户互动记录_{uid}_{stamp}.{fmt}"
+        return self._send_attachment(buf.getvalue(), fname, ctype, "user")
 
     def _export_original(self, sess: dict, folder: str, fmt: str):
         """原始格式：硬盘上有原件就原样发；没有就用完整事件重新生成一份。
@@ -7972,6 +8104,9 @@ class Handler(BaseHTTPRequestHandler):
                 r["_dup"] = seen_dm.get((r.get("ts"), t, r.get("uid"), r.get("message")), 1) if t == 0 else 1
                 out.append(r)
             offset, limit = gi("offset", 0), min(gi("limit", 200), 1000)
+            order = (g("order", "desc") or "desc").strip().lower()
+            # 默认最新在前（desc）：按 ts 显式排序，不依赖源文件的原始顺序
+            out.sort(key=lambda r: int(r.get("ts") or 0), reverse=(order != "asc"))
             page = out[offset:offset + limit]
             return self.send_json({
                 "meta": sess, "total": len(out), "offset": offset,
@@ -8090,6 +8225,10 @@ class Handler(BaseHTTPRequestHandler):
         if m:
             return self.send_json(self.user_blind(int(m.group(1))))
 
+        m = re.match(r"^/api/user/(\d+)/export$", path)
+        if m:
+            return self.api_user_export(int(m.group(1)), g)
+
         m = re.match(r"^/api/user/(\d+)$", path)
         if m:
             uid = int(m.group(1))
@@ -8097,23 +8236,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "还没有检索索引", "needIndex": True}, 409)
             ch = g("channel")
             types = [int(x) for x in g("types").split(",") if x.strip().lstrip("-").isdigit()]
+            _order = (g("order", "desc") or "desc").strip().lower()
             data = DB.user_activity(
                 uid,
                 int(ch) if ch.isdigit() else None,
                 types,
                 gi("offset", 0),
                 min(gi("limit", 300), 1000),
+                order=_order,
             )
             # 录制端抓的场次不在备份索引里，这里并进来，否则只在录制里出现过的人查不到。
             # ⚠️ 同一场次录完后会被归档进索引，录制库里还留着一份，直接拼接会出现
             #    「同一秒同一条弹幕两条」（用户反馈过）。按 (uid, ts, message, type) 去重。
             try:
                 rec = RECDB.user_events(uid, min(gi("limit", 300), 1000), gi("offset", 0),
-                                        types, int(ch) if ch.isdigit() else None)
+                                        types, int(ch) if ch.isdigit() else None,
+                                        order=_order)
                 if rec["items"]:
                     merged = data["items"] + rec["items"]
                     seen, uniq = set(), []
-                    for x in sorted(merged, key=lambda e: e["ts"], reverse=True):
+                    for x in sorted(merged, key=lambda e: e["ts"], reverse=(_order != "asc")):
                         k = (x.get("uid"), x.get("ts"), x.get("message"), x.get("type"))
                         if k in seen:
                             continue

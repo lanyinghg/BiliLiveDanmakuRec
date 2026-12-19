@@ -89,3 +89,36 @@ img.emj:hover{transform:scale(2.4);transform-origin:left center;
 .view-grid{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));align-items:start}
 .view-grid.narrow{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
 @media (max-width:640px){ .view-grid,.view-grid.narrow{grid-template-columns:1fr} }
+
+/* ---------- 用户互动记录（新样式：场次分组头 + 时间/发言人/内容单行） ---------- */
+.uact-group{border:1px solid var(--border);border-radius:.5rem;background:color-mix(in oklab,var(--card) 55%,transparent);overflow:hidden}
+.uact-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 12px;font-size:12px;
+  border-bottom:1px solid color-mix(in oklab,var(--border) 60%,transparent);
+  background:color-mix(in oklab,var(--muted) 25%,transparent)}
+.uact-head .who{font-weight:600;color:var(--info);text-decoration:none}
+.uact-head .who:hover{text-decoration:underline}
+.uact-head .ttl{font-weight:500;color:var(--foreground);text-decoration:none;max-width:26rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.uact-head .ttl:hover{text-decoration:underline}
+.uact-head .cnt{margin-left:auto;flex:none;font-size:11px;color:var(--muted-foreground)}
+.uact-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:5px 12px;font-size:13px;
+  border-bottom:1px solid color-mix(in oklab,var(--border) 35%,transparent)}
+.uact-row:last-child{border-bottom:0}
+.uact-row .t{flex:none;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.uact-row .tp{flex:none;font-size:10px;font-weight:600;line-height:18px}
+.uact-row .who{flex:none;font-weight:500;color:var(--foreground)}
+.uact-row .msg{min-width:0;flex:1 1 auto;word-break:break-word}
+.uact-row .price{flex:none;font-size:12px;color:var(--chart-3);font-variant-numeric:tabular-nums}
+.uact-row.enter .who,.uact-row.enter .msg{color:var(--muted-foreground)}
+.uact-card{border:1px solid var(--border);border-radius:.5rem;background:color-mix(in oklab,var(--card) 50%,transparent);padding:8px 12px}
+.uact-card .line{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;font-size:13px;margin-top:2px}
+.uact-pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:6px;font-size:12px;color:var(--muted-foreground);margin:8px 0 16px}
+.uact-pager button{height:28px;border:1px solid var(--border);border-radius:.5rem;padding:0 10px;font-size:11px;font-weight:500;background:transparent;color:inherit}
+.uact-pager button:hover:not(:disabled){background:var(--muted)}
+.uact-pager button:disabled{opacity:.4;cursor:not-allowed}
+.uact-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:8px;font-size:11px;color:var(--muted-foreground)}
+.uact-seg{display:inline-flex;align-items:center;gap:4px}
+.uact-seg button{height:24px;border:1px solid var(--border);border-radius:.375rem;padding:0 8px;font-size:11px;background:transparent;color:var(--muted-foreground)}
+.uact-seg button.on{background:var(--muted);color:var(--foreground);border-color:color-mix(in oklab,var(--primary) 40%,transparent)}
+.uact-tools select{height:24px;border:1px solid var(--border);border-radius:.375rem;padding:0 4px;font-size:11px;background:transparent;color:var(--muted-foreground)}
+.uact-tools .expbtn{height:24px;border:1px solid var(--border);border-radius:.375rem;padding:0 8px;font-size:11px;background:transparent;color:var(--muted-foreground)}
+.uact-tools .expbtn:hover{background:var(--muted)}

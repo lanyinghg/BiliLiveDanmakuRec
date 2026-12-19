@@ -1290,10 +1290,10 @@ function sessionCard(s, opt){
 }
 
 /* ---------- 场次页 ---------- */
-const st = {id:null, tab:'flow', offset:0, total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true};
+const st = {id:null, tab:'flow', offset:0, page:0, pageSize:300, order:'desc', total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true};
 
 async function pageLive(id){
-  Object.assign(st, {id, tab:'flow', offset:0, total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true, rawMode:false, src:'auto'});
+  Object.assign(st, {id, tab:'flow', offset:0, page:0, order:'desc', total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true, rawMode:false, src:'auto'});
   clear(app);
   app.appendChild(el('div','py-20 text-center text-sm text-muted-foreground','正在解码这一场…'));
 
@@ -1583,6 +1583,14 @@ async function pageLive(id){
   bar.appendChild(left);
 
   const right = el('div','flex items-center gap-2');
+  const btnOrder = el('button','h-7 rounded-lg border border-border/60 px-2.5 text-[11px] text-muted-foreground', st.order === 'asc' ? '时间：最早在前' : '时间：最新在前');
+  btnOrder.title = '切换事件的时间顺序';
+  btnOrder.onclick = ()=>{
+    st.order = st.order === 'asc' ? 'desc' : 'asc';
+    btnOrder.textContent = st.order === 'asc' ? '时间：最早在前' : '时间：最新在前';
+    reload();
+  };
+  right.appendChild(btnOrder);
   const btnEnter = el('button','h-7 rounded-lg border border-border/60 px-2.5 text-[11px] text-muted-foreground','显示进场');
   btnEnter.onclick = ()=>{ st.hideEnter = !st.hideEnter; btnEnter.textContent = st.hideEnter ? '显示进场' : '隐藏进场'; reload(); };
   right.appendChild(btnEnter);
@@ -1605,10 +1613,10 @@ async function pageLive(id){
   app.appendChild(flow);
   app.appendChild(rankBox);
 
-  const more = el('button','mx-auto mt-2 mb-4 flex h-8 items-center gap-1.5 rounded-lg border border-border/60 px-5 text-xs font-semibold text-muted-foreground hover:bg-muted','加载更多');
-  more.style.display = 'none';
-  more.onclick = ()=> loadPage();
-  app.appendChild(more);
+  const pager = el('div','uact-pager');
+  pager.style.display = 'none';
+  app.appendChild(pager);
+  const more = pager;
 
   function syncTabs(){
     Object.entries(tabBtns).forEach(([k,b])=>{
@@ -1618,7 +1626,7 @@ async function pageLive(id){
     flow.style.display = st.tab === 'flow' ? '' : 'none';
     rankBox.style.display = st.tab === 'rank' ? '' : 'none';
     bar.style.display = st.tab === 'flow' ? '' : 'none';
-    more.style.display = (st.tab === 'flow' && st.offset < st.total) ? '' : 'none';
+    more.style.display = (st.tab === 'flow' && (st.total || 0) > 0) ? '' : 'none';
     if(st.tab === 'rank' && !rankBox.dataset.done) loadRank(rankBox, id);
   }
 
@@ -1626,6 +1634,7 @@ async function pageLive(id){
     st.kw = sin.value.trim();
     st.uid = /^\d{4,}$/.test(st.kw) ? st.kw : '';
     st.offset = 0;
+    st.page = 0;
     clear(flow);
     cntV.textContent = '—';
     loadPage();
@@ -1639,8 +1648,8 @@ async function pageLive(id){
 
 function liveQuery(){
   const p = new URLSearchParams();
-  p.set('offset', st.offset);
-  p.set('limit', 300);
+  p.set('offset', (st.page || 0) * (st.pageSize || 300));
+  p.set('limit', st.pageSize || 300);
   if(st.kw && !st.uid) p.set('kw', st.kw);
   if(st.uid) p.set('uid', st.uid);
   if(st.types.length){
@@ -1650,7 +1659,28 @@ function liveQuery(){
   if(!st.hideEnter) p.set('enter','1');
   if(st.rawMode) p.set('raw','1');
   if(st.src && st.src !== 'auto') p.set('src', st.src);
+  if(st.order === 'asc') p.set('order', 'asc');
   return p;
+}
+
+function renderLivePager(pager, total){
+  if(!pager || !pager.appendChild) return;
+  clear(pager);
+  const ps = st.pageSize || 300;
+  const pages = Math.max(1, Math.ceil(total / ps));
+  const cur = (st.page || 0) + 1;
+  const btn = (label, disabled, onClick)=>{
+    const b = el('button', null, label);
+    b.disabled = !!disabled;
+    if(!disabled && onClick) b.onclick = onClick;
+    return b;
+  };
+  const go = (p)=>{ st.page = Math.max(0, Math.min(pages - 1, p)); loadPage(); };
+  pager.appendChild(btn('« 首页', cur <= 1, ()=> go(0)));
+  pager.appendChild(btn('‹ 上一页', cur <= 1, ()=> go(cur - 2)));
+  pager.appendChild(el('span', null, `第 ${fmtN(cur)} / ${fmtN(pages)} 页 · 共 ${fmtN(total)} 条`));
+  pager.appendChild(btn('下一页 ›', cur >= pages, ()=> go(cur)));
+  pager.appendChild(btn('末页 »', cur >= pages, ()=> go(pages - 1)));
 }
 
 async function loadPage(){
@@ -1670,16 +1700,15 @@ async function loadPage(){
       srcBadge.title = '本次解析来源：' + (d.srcLabel || used) + '，原始条数 ' + fmtN(d.srcRaw || 0);
     }
     st.total = d.total;
+    if(flow) clear(flow);
     const frag = document.createDocumentFragment();
     d.items.forEach(r=>frag.appendChild(evRow(r)));
-    flow.appendChild(frag);
-    st.offset += d.items.length;
-    if(st.total === 0) flow.appendChild(emptyBox('没有符合筛选的弹幕'));
+    if(flow) flow.appendChild(frag);
+    st.offset = (st.page || 0) * (st.pageSize || 300) + d.items.length;
+    if(st.total === 0 && flow) flow.appendChild(emptyBox('没有符合筛选的弹幕'));
     if(cntV) cntV.textContent = fmtN(d.total);
-    if(more){
-      more.style.display = (st.tab === 'flow' && st.offset < st.total) ? '' : 'none';
-      more.textContent = `加载更多（还剩 ${fmtN(st.total - st.offset)} 条）`;
-    }
+    renderLivePager(more, d.total || 0);
+    if(more) more.style.display = (st.tab === 'flow' && (d.total || 0) > 0) ? '' : 'none';
   }catch(e){
     if(flow) flow.appendChild(emptyBox('读取失败：' + e.message));
   }
@@ -1694,18 +1723,19 @@ function evRow(r){
     row.appendChild(el('span','shrink-0 rounded px-1 text-[10px] font-semibold',
       '重复×' + r.dup)).style.color = '#e5484d';
   }
-  row.appendChild(el('span','tm', fmtTime(r.ts)));
+  row.appendChild(el('span','tm', fmtDT(r.ts)));
   const tp = el('span','tp', r.typeName || TYPE_NAME[r.type] || '');
   tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
   row.appendChild(tp);
-  const un = el('span','un', r.uname || (r.uid ? String(r.uid) : ''));
+  const un = el('span','un', (r.uname || (r.uid ? String(r.uid) : '')) + (r.type === 4 ? ' ' : '：'));
   un.title = 'uid ' + r.uid;
   if(r.uid) un.onclick = ()=> location.hash = '#/user/' + r.uid;
   row.appendChild(un);
   const ms = el('span','ms');
-  fillMessage(ms, r);
+  if(r.type === 4) ms.textContent = '进入了直播间';
+  else fillMessage(ms, r);
   row.appendChild(ms);
-  row.appendChild(priceCell(r));
+  if(r.type !== 4) row.appendChild(priceCell(r));
   return row;
 }
 
@@ -3415,11 +3445,14 @@ async function pageSettings(){
 
 /* ---------- 用户页 ---------- */
 /* ---------- 查人：某个人在所有直播间的互动 ---------- */
-const ust = {uid:'', types:[], offset:0, total:0, loading:false, head:null, list:null, more:null};
+const ust = {uid:'', types:[], page:0, pageSize:100, total:0, order:'desc', mergeSessions:true,
+             loading:false, head:null, list:null, pager:null, topBox:null, filterBar:null,
+             items:[], stats:{}};
 
 async function pageUser(uid){
   CUR_Q = '';
-  Object.assign(ust, {uid:String(uid || ''), types:[], offset:0, total:0, loading:false});
+  Object.assign(ust, {uid:String(uid || ''), types:[], page:0, total:0,
+                      loading:false, items:[]});
   clear(app);
 
   // 换人入口：任何地方输 UID 都能到这儿
@@ -3432,7 +3465,7 @@ async function pageUser(uid){
   const submit = ()=>{
     const v = inp.value.trim();
     if(!/^\d{3,}$/.test(v)){ inp.focus(); return; }
-    if(String(v) === String(ust.uid)) loadActivity();
+    if(String(v) === String(ust.uid)) loadActivity(0);
     else location.hash = '#/user/' + v;
   };
   go.onclick = submit;
@@ -3457,172 +3490,213 @@ async function pageUser(uid){
   const topBox = el('div','mb-3 rounded-xl border border-border/60 bg-card/40 p-4');
   topBox.style.display = 'none';
   app.appendChild(topBox);
-  const list = el('div','flex flex-col gap-1.5');
-  const more = el('button','mx-auto mt-2 mb-4 flex h-8 items-center gap-1.5 rounded-lg border border-border/60 px-5 text-xs font-semibold text-muted-foreground hover:bg-muted','加载更多');
-  more.style.display = 'none';
-  more.onclick = ()=> loadActivity();
+  const filterBar = el('div','mb-2');
+  app.appendChild(filterBar);
+  const list = el('div','flex flex-col gap-2');
   app.appendChild(list);
-  app.appendChild(more);
-  Object.assign(ust, {head, topBox, list, more});
+  const pager = el('div','mx-auto mt-2 mb-4 flex items-center gap-1.5 text-xs text-muted-foreground');
+  app.appendChild(pager);
+  Object.assign(ust, {head, topBox, list, pager, filterBar});
 
-  await loadActivity();
+  await loadActivity(0);
 }
 
-async function loadActivity(){
-  if(ust.loading) return;
-  ust.loading = true;
-  const p = new URLSearchParams();
-  p.set('offset', ust.offset);
-  p.set('limit', 300);
-  if(ust.types.length) p.set('types', ust.types.join(','));
-  try{
-    const d = await api(`/api/user/${ust.uid}?${p.toString()}`);
-    if(ust.offset === 0){
-      renderUserHead(d);
-      clear(ust.list);
-    }
-    ust.total = d.total;
-    d.items.forEach(r=>ust.list.appendChild(actRow(r)));
-    ust.offset += d.items.length;
-    if(!d.total) ust.list.appendChild(emptyBox('这个人还没有任何互动记录'));
-    if(ust.more){
-      ust.more.style.display = ust.offset < ust.total ? '' : 'none';
-      ust.more.textContent = `加载更多（还剩 ${fmtN(ust.total - ust.offset)} 条）`;
-    }
-  }catch(e){
-    clear(ust.list);
-    ust.list.appendChild(emptyBox(e.payload && e.payload.needIndex
-      ? '跨场次查人需要索引：双击「重建索引.bat」后重试'
-      : e.message));
-    if(ust.more) ust.more.style.display = 'none';
-  }
-  ust.loading = false;
-}
-
-/* ---------- 查人页里的盲盒盈亏 ---------- */
-async function loadUserBlind(uid, box){
-  const bm = v => '¥' + Number(v || 0).toLocaleString('zh-CN',
-    {minimumFractionDigits:2, maximumFractionDigits:2});
-  const pnl = v => {
-    const sp = el('span','tabular-nums font-semibold', (v > 0 ? '+' : '') + bm(v));
-    sp.style.color = v > 0 ? '#e5484d' : (v < 0 ? '#30a46c' : '');
-    return sp;
-  };
-  let d = null;
-  try{ d = await api('/api/user/' + uid + '/blind'); }catch(e){ return; }
-  if(!d || d.error || !d.summary) return;
-  const s = d.summary;
-  clear(box);
-  box.style.display = '';
-
-  const hd = el('div','mb-2.5 flex flex-wrap items-baseline gap-2');
-  hd.appendChild(el('span','text-sm font-semibold','盲盒盈亏'));
-  hd.appendChild(el('span','text-[11px] text-muted-foreground','跨全部已录制的直播间'));
-  hd.appendChild(a('#/blind','ml-auto text-[11px] text-info hover:underline','全部盲盒 →'));
-  box.appendChild(hd);
-
-  if(!s.count){
-    box.appendChild(el('div','py-3 text-center text-xs text-muted-foreground','这个人在已录制的场次里没有盲盒开盒记录'));
-    return;
-  }
-
-  const cols = el('div','flex flex-wrap items-center gap-3 tabular-nums sm:gap-5');
-  cols.appendChild(statBlock('开盒次数', fmtN(s.boxes || s.count)));
-  cols.appendChild(statBlock('涉及场次', fmtN(s.sessions || 0)));
-  cols.appendChild(statBlock('开出价值', bm(s.gift_value)));
-  cols.appendChild(statBlock('实付', bm(s.paid_value)));
-  const pf = el('div','stat');
-  pf.appendChild(el('span','k','净盈亏'));
-  pf.appendChild(pnl(s.profit || 0));
-  cols.appendChild(pf);
-  box.appendChild(cols);
-  box.appendChild(el('div','mt-2 text-[11px] text-muted-foreground',
-    '盈亏 = 开出价值 − 实付；正值=用户赚（主播亏），负值=用户亏。数据来自录制库，含历史回填。'));
-
-  const gifts = d.gifts || [];
-  if(gifts.length){
-    const gb = el('div','mt-3 border-t border-border/40 pt-3');
-    gb.appendChild(el('div','mb-1.5 text-[11px] text-muted-foreground','开出的礼物'));
-    const wrap = el('div','flex flex-wrap gap-1.5');
-    gifts.forEach(g=>{
-      const chip = el('div','flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/40 px-2 py-1 text-[11px]');
-      chip.appendChild(el('span','max-w-[10rem] truncate', g.name + ' ×' + fmtN(g.num)));
-      chip.appendChild(pnl(g.profit));
-      chip.title = '开出 ' + bm(g.gift_value) + ' · 实付 ' + bm(g.paid_value);
-      wrap.appendChild(chip);
-    });
-    gb.appendChild(wrap);
-    box.appendChild(gb);
-  }
-
-  const rows = d.sessions || [];
-  if(rows.length){
-    const sb = el('div','mt-3 border-t border-border/40 pt-3');
-    sb.appendChild(el('div','mb-1.5 text-[11px] text-muted-foreground','最近开盒的场次'));
-    const tbl = el('div','flex flex-col gap-1');
-    rows.slice(0, 8).forEach(r=>{
-      const row = el('div','flex items-center gap-2 rounded-lg px-1 py-1 text-[11px] hover:bg-muted/40');
-      const nm = r.channel
-        ? a('#/channel/' + r.channel, 'w-40 shrink-0 truncate text-info hover:underline', r.uname || ('uid ' + r.channel))
-        : el('span','w-40 shrink-0 truncate', r.uname || '(未知)');
-      nm.title = r.uname || '';
-      row.appendChild(nm);
-      row.appendChild(el('span','min-w-0 flex-1 truncate text-muted-foreground', r.title || ''));
-      row.appendChild(el('span','shrink-0 text-muted-foreground', fmtN(r.count) + ' 次'));
-      row.appendChild(el('span','w-24 shrink-0 text-right text-muted-foreground', '开出 ' + bm(r.gift_value)));
-      row.appendChild(pnl(r.profit));
-      tbl.appendChild(row);
-    });
-    sb.appendChild(tbl);
-    box.appendChild(sb);
-  }
-}
-
-function renderUserHead(d){
-  const h = ust.head;
-  if(!h) return;
-  clear(h);
+/* 过滤/排序/合并/导出工具条（首屏统计到了才建） */
+function renderUserToolbar(d){
+  const fb = ust.filterBar;
+  if(!fb) return;
+  clear(fb);
   const s = d.stats || {};
+  const total = d.total || 0;
   const name = (d.items.find(r=>r.uname) || {}).uname || '';
   const top = el('div','flex flex-wrap items-baseline gap-2');
   top.appendChild(el('h1','text-base font-semibold','用户 ' + d.uid));
   if(name) top.appendChild(el('span','text-sm text-muted-foreground',name));
-  h.appendChild(top);
+  fb.appendChild(top);
 
   const stats = el('div','mt-3 flex flex-wrap items-center gap-3 border-t border-border/40 pt-3 tabular-nums sm:gap-5');
-  stats.appendChild(statBlock('总互动', fmtN(d.total)));
+  stats.appendChild(statBlock('总互动', fmtN(total)));
   stats.appendChild(statBlock('直播间', fmtN(s.channels || 0)));
   stats.appendChild(statBlock('场次', fmtN(s.sessions || 0)));
   if(s.messages) stats.appendChild(statBlock('弹幕', fmtN(s.messages)));
   stats.appendChild(statBlock('消费', s.spent ? money(s.spent) : '—', true));
-  h.appendChild(stats);
+  fb.appendChild(stats);
 
   if(s.first || s.last){
     const times = el('div','mt-2 flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground');
     if(s.first) times.appendChild(el('span', null, '首次 ' + fmtDT(s.first)));
     if(s.last) times.appendChild(el('span', null, '最近 ' + fmtDT(s.last)));
-    h.appendChild(times);
+    fb.appendChild(times);
   }
 
+  // 只看：类型筛选
   const chips = el('div','mt-3 flex flex-wrap items-center gap-1 border-t border-border/40 pt-3');
   chips.appendChild(el('span','mr-1 text-[11px] text-muted-foreground','只看：'));
   [0,1,2,3,4].forEach(t=>{
+    const on = ust.types.includes(t);
     const c = el('button','h-6.5 rounded-full border border-border/60 px-2.5 text-[11px] text-muted-foreground', TYPE_NAME[t]);
+    if(on){
+      c.style.background = 'color-mix(in oklab, var(--primary) 18%, transparent)';
+      c.style.color = 'var(--primary)';
+    }
     c.onclick = ()=>{
       const i = ust.types.indexOf(t);
       if(i >= 0) ust.types.splice(i,1);
       else ust.types.push(t);
-      const on = ust.types.includes(t);
-      c.style.background = on ? 'color-mix(in oklab, var(--primary) 18%, transparent)' : '';
-      c.style.color = on ? 'var(--primary)' : '';
-      ust.offset = 0;
-      clear(ust.list);
-      loadActivity();
+      ust.page = 0;
+      loadActivity(0);
     };
     chips.appendChild(c);
   });
-  h.appendChild(chips);
+  fb.appendChild(chips);
 
+  // 排序 / 合并开关 / 导出
+  const tools = el('div','uact-tools');
+  const mkSeg = (label, opts, cur, onPick)=>{
+    const wrap = el('div','uact-seg');
+    wrap.appendChild(el('span',null, label));
+    opts.forEach(([v,t])=>{
+      const b = el('button', v === cur ? 'on' : '', t);
+      b.onclick = ()=> onPick(v);
+      wrap.appendChild(b);
+    });
+    return wrap;
+  };
+  tools.appendChild(mkSeg('时间', [['desc','最新在前'],['asc','最早在前']], ust.order, v=>{
+    ust.order = v; ust.page = 0; loadActivity(0);
+  }));
+  const mergeWrap = el('label','uact-seg');
+  const mchk = el('input',''); mchk.type = 'checkbox'; mchk.checked = !!ust.mergeSessions;
+  mchk.onchange = ()=>{ ust.mergeSessions = mchk.checked; drawUserList(); };
+  mergeWrap.append(mchk, el('span', null, '同场次弹幕合并'));
+  mergeWrap.title = '按「直播间 + 场次」分组，同场的弹幕/进场/礼物放在一起；关闭后每条记录单独成行';
+  tools.appendChild(mergeWrap);
+
+  const expWrap = el('div','uact-seg ml-auto');
+  const expSel = document.createElement('select');
+  [['csv','CSV'],['jsonl','JSONL'],['txt','纯文本']].forEach(([v,t])=>{
+    const o = document.createElement('option'); o.value = v; o.textContent = t; expSel.appendChild(o);
+  });
+  const expBtn = el('button','expbtn','导出互动记录');
+  expBtn.title = '导出这个人的全部互动记录（按当前类型筛选），CSV 可直接用 Excel 打开';
+  expBtn.onclick = ()=>{
+    const p = new URLSearchParams();
+    p.set('fmt', expSel.value);
+    if(ust.types.length) p.set('types', ust.types.join(','));
+    window.location.href = `/api/user/${ust.uid}/export?${p.toString()}`;
+  };
+  expWrap.append(expSel, expBtn);
+  tools.appendChild(expWrap);
+  fb.appendChild(tools);
+}
+
+async function loadActivity(page){
+  if(ust.loading) return;
+  ust.loading = true;
+  const pg = Math.max(0, Number(page) || 0);
+  const p = new URLSearchParams();
+  p.set('offset', pg * ust.pageSize);
+  p.set('limit', ust.pageSize);
+  if(ust.types.length) p.set('types', ust.types.join(','));
+  if(ust.order === 'asc') p.set('order', 'asc');
+  try{
+    const d = await api(`/api/user/${ust.uid}?${p.toString()}`);
+    ust.items = d.items || [];
+    ust.total = d.total || 0;
+    ust.page = pg;
+    ust.stats = d.stats || {};
+    if(pg === 0) renderUserHead(d);
+    renderUserToolbar(d);
+    drawUserList();
+    renderPager();
+  }catch(e){
+    clear(ust.list);
+    ust.list.appendChild(emptyBox(e.payload && e.payload.needIndex
+      ? '跨场次查人需要索引：双击「重建索引.bat」后重试'
+      : e.message));
+    if(ust.pager) clear(ust.pager);
+  }
+  ust.loading = false;
+}
+
+/* 按场次分组（或平铺）渲染当前页互动记录 */
+function drawUserList(){
+  const list = ust.list;
+  if(!list) return;
+  clear(list);
+  const items = ust.items || [];
+  if(!items.length){
+    list.appendChild(emptyBox('这个人还没有任何互动记录'));
+    return;
+  }
+  // 后端已按 order 排序（asc 最早在前 / desc 最新在前），这里保持返回顺序
+  const rows = items;
+  if(!ust.mergeSessions){
+    const frag = document.createDocumentFragment();
+    rows.forEach(r=> frag.appendChild(actRow(r, false)));
+    list.appendChild(frag);
+    return;
+  }
+  // 分组：同一场（live_key）放一起
+  const groups = new Map();
+  rows.forEach(r=>{
+    const k = String(r.live_key || r.live_id || '') || ('solo_' + r.ts + '_' + r.uid);
+    if(!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  });
+  const frag = document.createDocumentFragment();
+  groups.forEach((grp)=>{
+    const first = grp[0];
+    const card = el('div','uact-group');
+    const hd = el('div','uact-head');
+    const who = first.channel_name || first.channel_uid || '';
+    const title = first.title || '';
+    if(who){
+      const nm = a('#/channel/' + first.channel_uid, 'who', who);
+      nm.title = '查看主播主页';
+      hd.appendChild(nm);
+    }
+    if(title){
+      const t = a(liveHref(first), 'ttl', title);
+      t.title = title;
+      hd.appendChild(t);
+    }
+    hd.appendChild(el('span','cnt', grp.length + ' 条'));
+    card.appendChild(hd);
+    grp.forEach(r=> card.appendChild(actRow(r, true)));
+    frag.appendChild(card);
+  });
+  list.appendChild(frag);
+}
+
+function renderPager(){
+  const pg = ust.pager;
+  if(!pg) return;
+  clear(pg);
+  pg.className = 'uact-pager';
+  const total = ust.total || 0;
+  const pages = Math.max(1, Math.ceil(total / ust.pageSize));
+  const cur = ust.page + 1;
+  const btn = (label, disabled, onClick, title)=>{
+    const b = el('button', null, label);
+    b.disabled = !!disabled;
+    if(!disabled && onClick) b.onclick = onClick;
+    if(title) b.title = title;
+    return b;
+  };
+  pg.appendChild(btn('« 首页', cur <= 1, ()=> loadActivity(0)));
+  pg.appendChild(btn('‹ 上一页', cur <= 1, ()=> loadActivity(cur - 2)));
+  pg.appendChild(el('span', null, `第 ${fmtN(cur)} / ${fmtN(pages)} 页 · 共 ${fmtN(total)} 条`));
+  pg.appendChild(btn('下一页 ›', cur >= pages, ()=> loadActivity(cur)));
+  pg.appendChild(btn('末页 »', cur >= pages, ()=> loadActivity(pages - 1)));
+}
+
+function renderUserHead(d){
+  const h = ust.head;
+  if(h){ clear(h); const s = d.stats || {}; const nm=(d.items.find(r=>r.uname)||{}).uname||'';
+    h.appendChild(el('div','text-sm font-semibold','用户 ' + d.uid + (nm ? ' · ' + nm : '')));
+    h.appendChild(el('div','mt-1 text-[11px] text-muted-foreground', `总互动 ${fmtN(d.total)} 条`));
+  }
   // 互动次数前十的主播（随类型筛选联动）
   const tb = ust.topBox;
   if(tb){
@@ -3658,22 +3732,29 @@ function renderUserHead(d){
   }
 }
 
-function actRow(r){
-  const card = el('div','rounded-lg border border-border/60 bg-card/30 px-3 py-2');
-  const top = el('div','flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground');
-  const tp = el('span','shrink-0 font-semibold', TYPE_NAME[r.type] || String(r.type));
-  tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
-  top.appendChild(tp);
-  top.appendChild(el('span','tabular-nums', fmtDT(r.ts)));
-  if(r.channel_name) top.appendChild(a('#/channel/' + r.channel_uid, 'text-info hover:underline', r.channel_name));
-  if(r.title) top.appendChild(a(liveHref(r), 'max-w-[14rem] truncate text-info hover:underline', String(r.title)));
-  const pc = priceCell(r, 'pr rounded bg-amber-500/15 px-1 py-0.5 text-[10px] text-amber-600 dark:text-amber-400');
-  if(pc.textContent) top.appendChild(pc);
-  card.appendChild(top);
-  if(r.message){
-    const m = el('div','mt-0.5 text-[13px]');
+/* 新的互动记录行：时间 + 发言人：内容（进场显示「进入了直播间」，礼物带金额） */
+function actRow(r, inGroup){
+  const card = el('div', inGroup ? 'uact-row' : 'uact-card' + (r.type === 4 ? ' enter' : ''));
+  if(r.type === 4) card.classList.add('enter');
+  const line = inGroup ? card : el('div','line');
+  if(!inGroup) card.appendChild(line);
+  if(!inGroup){
+    const tp = el('span','tp', TYPE_NAME[r.type] || String(r.type));
+    tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
+    line.appendChild(tp);
+  }
+  line.appendChild(el('span','t', r.ts ? fmtDT(r.ts) : ''));
+  const who = el('span','who', (r.uname || ('uid ' + (r.uid||''))) + (r.type === 4 ? ' ' : '：'));
+  who.title = 'uid ' + (r.uid || '');
+  line.appendChild(who);
+  if(r.type === 4){
+    line.appendChild(el('span','msg','进入了直播间'));
+  }else{
+    const m = el('span','msg');
     fillMessage(m, r);
-    card.appendChild(m);
+    line.appendChild(m);
+    const pc = priceCell(r, 'price');
+    if(pc.textContent) line.appendChild(pc);
   }
   return card;
 }

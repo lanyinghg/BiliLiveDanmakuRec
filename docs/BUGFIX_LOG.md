@@ -7,6 +7,7 @@
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 事件显示不好看（类型 时间 发言人 标题 内容挤一行）；用户页只有「加载更多」、无排序/合并/导出 | 用户页 actRow 把类型/时间/主播/标题/内容堆在 top 行；分页只支持追加；后端 user_activity/RECDB 无 order 参数 | 已改（1.0.1）：新行样式（时间 + 发言人：内容 / 进了直播间）；场次分组卡片头；新增同场合并开关、正倒序（后端 order=asc/desc）、页码翻页、导出互动记录（/api/user/<uid>/export） |
 | 查询页「弹幕内容/主播/发言人任一非空」只填 uid 搜不到 | 发言人框/uid 输入走的是 `uname ILIKE '%数字%'` 名称模糊匹配，uid 数字根本不是名字 → 0 条 | 已修（1.0.1）：新增 `uid` 参数，发言人框填纯数字时按 `e.uid = ?` 精确查；三接口与 `_search_where` 全链路支持 `uid` |
 | 查询很慢、加载更多要等很久、点筛选也等很久；查询页要分两个卡片 | 每次查询都让 DuckDB 现场 glob 13,800 个 parquet（8.5s）；「加载更多」每次重新全扫；条数/类型切换各自再扫一遍；查询页把「用户信息查询」「弹幕内容查询」分成两卡片且 q 必填 | 已修（1.0.1）：`_ev_files` 文件清单缓存 + `read_parquet($1)` 列表参数；`search_text_cached_page` 整批缓存（1000 条/120s）；`count_hits_capped` 缓存；types=all 批次本地过滤复用；查询页合并为一张卡片，弹幕内容/主播/发言人任一非空即可查（q 为空 + channel/uname 支持） |
 | 主动寻播老是捞到「昨天的直播间」：卡片开播时间显示昨天 | search_live 的 live_time 是上一场开播时间（字符串），int() 抛 ValueError 被当拉取失败；即便解析成功也写成 server_start 一路继承；_recheck_rooms 静默优先导致非静默房永远轮不到复核 | 已修（1.0.1）：新增 to_ts / _fix_cand_start；_room_probe_info 返回真实开播时间写 room_probe 第4项；tick 覆盖 server_start；webapp 用 desired.server_start 覆盖库值；_recheck_rooms 改最久未复核优先 |
