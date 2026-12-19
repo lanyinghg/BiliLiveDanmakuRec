@@ -290,6 +290,9 @@ class Controller:
         self._room_probe: dict[int, tuple] = self._load_probe()
         self._probe_log_at = 0.0
         self._probe_pause_until = 0.0     # 复核撞上风控时的暂停截止时间
+        # 候选复核用 room_init 的状态结论由 _pick_candidates 写入，持久化到 room_probe.json；
+        # 这里字段格式一致（(时间, live_status, live_key)，live_key 空串只在本次寻播判定用）。
+        # 复核风控暂停时间只放内存，重启即恢复。
         # 24 小时常驻监控名单（网页「录制」页管理，uid 为准，与关注关系完全解耦）
         #   watch.txt 由 webapp 写（一行一个 uid）；这里只按 mtime 热载，改名单不用重启规则进程。
         #   _watch_info 记住最后一次查到的昵称/房间号/分区，下播时前端仍能显示目标。
@@ -1587,6 +1590,37 @@ class Controller:
         except Exception:
             return False
 
+    def _room_is_alive(self, rid: int) -> bool | None:
+        """单房真实开播状态：True/False；查不到（风控/网络）返回 None。
+
+        先走 room_init；被 -412/-352 风控（此时整个接口通常已挂全局，返回 None 会
+        让调用方 10 分钟暂停，先探测一次）时退回 getInfoByRoom —— 实测 2026-12-19
+        14:44 room_init 全局 -412，getInfoByRoom 仍正常返回 live_status。
+        两者都失败/非 0 → None（不下结论）。
+        """
+        try:
+            d = self.api.get(
+                "https://api.live.bilibili.com/room/v1/Room/room_init?id=%d" % int(rid),
+                retries=1)
+            if int(d.get("code") or 0) == 0:
+                ls = (d.get("data") or {}).get("live_status")
+                if ls is not None:
+                    return int(ls) == 1
+        except Exception:
+            pass
+        try:
+            d = self.api.get(
+                "https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id=%d"
+                % int(rid), retries=1)
+            if int(d.get("code") or 0) == 0:
+                ri = (d.get("data") or {}).get("room_info") or {}
+                ls = ri.get("live_status")
+                if ls is not None:
+                    return int(ls) == 1
+        except Exception:
+            pass
+        return None
+
     def _recheck_rooms(self, rooms: dict[int, dict], budget: int = 10) -> set[int]:
         """关注在播接口整段被限流时的兜底：用单房接口 room_init 逐个确认。
 
@@ -1642,6 +1676,8 @@ class Controller:
             ts = (probe.get(rid) or (0.0,))[0]
             if now - ts < 60:
                 continue
+            lk = str((rooms.get(rid) or {}).get("live_key") or "")
+            ls = None
             try:
                 d = self.api.get(
                     "https://api.live.bilibili.com/room/v1/Room/room_init?id=%d" % rid,
@@ -1653,15 +1689,21 @@ class Controller:
                     raise ValueError("没有 live_status")
                 ls = int(data.get("live_status"))
             except Exception:
-                fails += 1
-                if fails >= 2:
-                    # 连续两次失败基本就是整段被风控了：停 10 分钟，别再火上浇油
-                    self._probe_pause_until = now + 600
-                    self.log("[状态兜底] 复核连续失败（疑似风控），暂停 10 分钟")
-                    break
-                continue                     # 单次失败不下结论，下一轮再试
-            fails = 0
-            lk = str((rooms.get(rid) or {}).get("live_key") or "")
+                pass
+            if ls is None:
+                # room_init 被风控（-412 全局）时退回 getInfoByRoom；两者都失败才算查询失败
+                alive = self._room_is_alive(rid)
+                if alive is None:
+                    fails += 1
+                    if fails >= 2:
+                        # 连续两次失败基本就是整段被风控了：停 10 分钟，别再火上浇油
+                        self._probe_pause_until = now + 600
+                        self.log("[状态兜底] 复核连续失败（疑似风控），暂停 10 分钟")
+                        break
+                    continue                     # 单次失败不下结论，下一轮再试
+                ls = 1 if alive else 0
+            else:
+                fails = 0
             probe[rid] = (now, ls, lk)
             ok += 1
             if ls != 1:
@@ -2007,6 +2049,76 @@ class Controller:
         if not scored:
             return []
         scored.sort(key=lambda x: (-x[0], str(x[2].get("live_time") or "")))
+        # 候选必须是「此刻真的在播」：搜索/分区/推荐接口给的 live_status=1 经常是
+        # 残留（实测已下播的房间 search 仍返回 live_status=1，room_init/批量状态
+        # 都是 0）。不过滤的话会反复捞回刚被停掉的死房：
+        #   捞入 → 下一轮 room_init 判下播 → 停 → 冷却 300s 过期 → 再被捞回。
+        # 2026-12-19 实测今天 2348 次命中里有 1013 次是同一批 ~155 个房间被重复捞回
+        # （7072933 被命中 46 次、1934304632 44 次）。
+        # 真去重：先用本进程已有的复核结论（room_probe），再把筛选后前 8 个候选做
+        # 一次 room_init 复核（每 15s 轮询最多 8 次，频率与 _recheck_rooms 同量级）；只排除「明确确认下播」的（live_status!=1），
+        # 查询失败/风控一律保守保留（宁可多试，不误杀在播的房）。已确认下播的进
+        # 冷却表（_seen）并延长冷却：冷却过期后下轮还会再查一次，真开播了能被捞回。
+        # 排序已在上面做过（优先词分高的在前），这里按顺序复核，保证高分候选先被验。
+        live_checked: dict[int, dict] = {}
+        probe = getattr(self, "_room_probe", {}) or {}
+        now_chk = time.time()
+        for _s, rid, c, _h in scored:
+            v = probe.get(rid)
+            if v is not None and int(v[1]) == 0:
+                # room_probe 只对同一场有效；寻播候选没有 live_key，用 server_start 对不上就按时间窗
+                if now_chk - float(v[0]) <= 1800:
+                    live_checked[rid] = {"dead": True}
+        keep = []
+        need = [rid for _s, rid, _c, _h in scored if rid not in live_checked]
+        if need and not getattr(self, "_cand_probe_paused", 0) > now_chk:
+            fails = 0
+            t0 = time.time()
+            for rid in need[:8]:
+                if rid in live_checked:
+                    continue
+                if time.time() - t0 > 8.0:
+                    break                       # 时间预算：别把 15s 的 tick 拖太久
+                try:
+                    ls = self._room_is_alive(rid)
+                    if ls is None:
+                        raise ValueError("room_init/getInfoByRoom 均失败")
+                    fails = 0
+                    if not ls:
+                        live_checked[rid] = {"dead": True}
+                        self._seen[rid] = time.time()
+                        self._seen_dirty = True
+                        probe[rid] = (now_chk, 0, "")
+                    else:
+                        live_checked[rid] = {"dead": False}
+                        probe[rid] = (now_chk, 1, "")
+                except Exception:
+                    fails += 1
+                    live_checked[rid] = {"dead": False}   # 查不了：保守保留
+                    if fails >= 2:
+                        self._cand_probe_paused = now_chk + 600
+                        self.log("[寻播] 候选复核连续失败（疑似风控），10 分钟内改用已知结论过滤")
+                        break
+                finally:
+                    try:
+                        time.sleep(0.15)          # 小间隔：避免连续 room_init 把 IP 打进风控
+                    except Exception:
+                        pass
+        dead_n = 0
+        dead_ids: list[int] = []
+        for item in scored:
+            _s, rid, _c, _h = item
+            if (live_checked.get(rid) or {}).get("dead"):
+                dead_n += 1
+                dead_ids.append(rid)
+                continue
+            keep.append(item)
+        if dead_n:
+            self.log("[寻播] 候选复核：%d 个已下播候选被剔除（%s）"
+                     % (dead_n, "、".join(str(r) for r in dead_ids[:6])))
+        scored = keep
+        if not scored:
+            return []
         limit = min(slots, 3)
         started: list[int] = []
         for score, rid, c, hits in scored:
@@ -2372,6 +2484,11 @@ class Controller:
             if rid in alive_orphan:
                 want[rid] = dict(st)          # 接口确认还在播：保留
                 continue
+            if src == "discover":
+                # 寻播房被确认下播：进冷却表，冷却期内不再被寻播捞回（否则下播的
+                # 房间会「停→冷却过期→又被搜索/分区接口捞回→再停」来回抖）
+                self._seen[rid] = time.time()
+                self._seen_dirty = True
             stopped[str(rid)] = ("已下播（寻播）" if src == "discover"
                                  else "已下播（常驻监控）" if src == "watch"
                                  else "已下播（%s）" % (self._list_label(src) or src)
@@ -2494,6 +2611,12 @@ class Controller:
 
         try:
             self._sync_disc_sched(now)
+        except Exception:
+            pass
+        # 候选复核写入的 room_probe 结论落盘（重启后仍能过滤已下播候选）
+        try:
+            if self._room_probe:
+                self._save_probe()
         except Exception:
             pass
         decision = {

@@ -8,7 +8,7 @@
 |---|---|
 | [../README.md](../README.md) | 功能简介、快速开始、常见问题 FAQ |
 | [MANUAL.md](./MANUAL.md) | 详细技术手册：全景架构、归档格式、各页面功能、命令速查、全量文件/接口索引、接手与部署 |
-| [UPDATE_LOG.md](./UPDATE_LOG.md) | **更新日志索引**（0.7.1 → 0.7.106 + 1.0.0，一行一句结论） |
+| [UPDATE_LOG.md](./UPDATE_LOG.md) | **更新日志索引**（0.7.1 → 0.7.106 + 1.0.0～1.0.1，一行一句结论） |
 | [CHANGELOG.md](./CHANGELOG.md) | **更新日志详细过程**（问题现场、日志、验证数据） |
 | [BUGFIX_LOG.md](./BUGFIX_LOG.md) | **Bug 修复日志**（现象 / 原因 / 处理、已知限制与踩坑复盘） |
 

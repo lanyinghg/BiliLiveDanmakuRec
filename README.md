@@ -3,7 +3,7 @@
 把 B 站直播间的**弹幕、礼物、舰长、SC、进场**完整录到本地：实时录制 → 自动归档为
 `parquet` + `jsonl.gz` → 本地网页检索/统计/回放补档。全部离线可运行，不依赖云端服务。
 
-> **当前版本：1.0.0**（历史版本 0.7.1–0.7.106）。项目正式名 **BiliLiveDanmakuRec**；本地工作目录与内部历史数据文件名保持兼容不改名。
+> **当前版本：1.0.1**（历史版本 0.7.1–0.7.106）。项目正式名 **BiliLiveDanmakuRec**；本地工作目录与内部历史数据文件名保持兼容不改名。
 >
 > 详细架构、归档格式、全部页面与接口说明见 [docs/MANUAL.md](docs/MANUAL.md)。
 > 更新日志见 [docs/UPDATE_LOG.md](docs/UPDATE_LOG.md)；Bug 修复/踩坑记录见 [docs/BUGFIX_LOG.md](docs/BUGFIX_LOG.md)。
