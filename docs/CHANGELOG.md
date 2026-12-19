@@ -23,6 +23,10 @@
   - 新增 `fillMessageHL(box, r, q)`：在搜索关键词高亮（`<mark>`）的同时按 `emoji` / `emoji_map` 渲染表情图（整条表情 → 图；行内 `[名字]` → 行内图；加载失败回退为原文高亮）。之前搜索结果只用 `highlight(r.message)` 画纯文本，所以 `[zero3_躺下]` 这类表情名直接显示成文字。后端 `/api/search` 与 `/api/search_danmaku` 本来就调用了 `enrich_emoji` 补好了 `emoji` 地址，缺的是前端渲染。
   - `web/style.css` 补 `.uact-row a.who` / `.uact-card a.who`（蓝色可点、悬浮下划线）与 `.msg img.emj` 对齐。
 
+- 2026-12-20 样式修正（用户反馈「为什么用灰色卡片，别的卡片都是白色」）：
+  - 原因：我手写的 `.uact-group` / `.uact-card` 用了 `background: color-mix(in oklab, var(--card) 55%, transparent)`（半透明白叠在浅灰页面底上发灰）；而站点其它卡片走 Tailwind 类，`theme.css` 有 `[class*="bg-card"] { background-color: var(--card) }` 统一覆写为纯白（深色主题为 `#1a1f2b`）。
+  - 修复：`.uact-group`、`.uact-head`、`.uact-card` 背景统一改为 `var(--card)`（浅色=白、深色=深蓝灰），与其它卡片一致。
+
 ## 2026-12-20 事件显示优化 + 互动记录增强（同场合并/正倒序/翻页/导出）
 
 - 事件显示（用户页 `#/user/<uid>`、`actRow`）改成新样式：
