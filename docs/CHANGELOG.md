@@ -4,6 +4,21 @@
 > 一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)；Bug 修复与踩坑复盘见 [BUGFIX_LOG.md](./BUGFIX_LOG.md)。
 > 文档中的「CHANGELOG 0.7.x」都指向这里的编号。
 
+## 2026-12-19 修复寻播房开播时间显示为昨天旧场次的问题
+
+- 现象（用户反馈）：主动寻播老是捞到「昨天的直播间」——页面 Recording 卡片上「开播时间」一排都是昨天（比如 827096 蓝色短裙_ 显示 12-18 22:07，实际今天 15:59 新开播；1987271208 呀是小白哦 显示 12-18 21:36，实际今天 18:15 新开播；1735752300 枝雨雨 显示 12-18 23:00，实际今天 18:00 新开播）。
+- 根因：`bili_api.search_live` 返回的 `live_time` 是**上一场（昨天）的开播时间**字符串（"YYYY-MM-DD HH:MM:SS"），`controller._pick_candidates` 里 `int(c.get("live_time") or 0)` 直接报错（ValueError: invalid literal...），被 `_discover_one` 的 `except` 当成「拉取失败」处理；即便不报错，旧 `live_time` 也会被写成 `desired.server_start` 并一路继承下去，页面就一直显示昨天。
+- 修复（`recorder/controller.py`）：
+  - 新增 `to_ts()` 兼容字符串/秒级整数的开播时间解析；
+  - 新增 `_fix_cand_start()`：进入 `_pick_candidates` 前统一把候选 `live_time` 转 Unix 秒，并用 `room_probe` 里「当前在播」的真实开播时间（30 分钟内）兜底覆盖旧值；
+  - `_room_probe_info()` 同时返回真实开播时间（room_init 的 `live_time` / getInfoByRoom 的 `room_info.live_start_time`）；`_recheck_rooms` 复核时也把真实开播时间写入 `room_probe` 第 4 项（`[ts, live_status, live_key, start_ts]`，兼容旧 3 项）；
+  - `_pick_candidates` 用候选复核拿到的真实开播时间作为 `want[rid].server_start`（只接受比候选自带时间更新的值）；
+  - `tick()` 里 discover 房间沿用 `recorder_state` 时，若 `room_probe` 有同一场（live_key 匹配或空）的更新开播时间则覆盖旧的 `server_start`；
+  - `_recheck_rooms` 排序改为「最久没复核的先查」（静默房只作次级优先）：以前静默优先是主键，静默房 ≥ budget 时非静默房永远排不进 todo，827096 的旧开播时间一直纠正不了；
+  - `_load_probe/_save_probe` 读写保留第 4 项，`_probe_dead` 兼容 3/4 元组。
+- 修复（`webapp.py`）：`/api/recorder` 的房间列表用 `desired_state.server_start`（controller 已纠正的真实开播时间）覆盖 `sessions.server_start` 的旧值，页面卡片立即显示正确开播时间。
+- 现场验证：重启 controller 与 webapp 后，desired 里 73 个寻播房 `server_start` 早于今天的为 0；`/api/recorder` 返回 117 个房间中旧开播时间 0；827096→12-19 15:59、1987271208→12-19 18:15、1735752300→12-19 18:00 均显示为今天；新命中 1790628349 开播时间 19:03 正确。`to_ts` / `_probe_dead` / `_fix_cand_start` 单测通过。
+
 ## 2026-12-19 修复无账号可开时遗留「假录制中」空场次（1.0.1 补充）
 
 - 现象（用户反馈 15:26）：`#/rec/1931165310_1797615780`（灵溪-X）一直显示「录制中」，room_init 实际 live_status=0，worker 里根本没在录；库里 `sessions.status='recording'`、`event_count=0`，从 01:43:01 挂到 15:28。

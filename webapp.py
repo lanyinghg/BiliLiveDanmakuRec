@@ -3897,14 +3897,27 @@ class RecorderManager:
                 with open(_dp, encoding="utf-8") as _f:
                     _snap = json.load(_f)
                 _amap = {}
+                _smap = {}
                 for _r in _snap.get("rooms") or []:
                     try:
-                        _amap[int(_r.get("room_id") or 0)] = _r.get("area") or ""
+                        _rid = int(_r.get("room_id") or 0)
                     except (TypeError, ValueError):
                         continue
+                    _amap[_rid] = _r.get("area") or ""
+                    _ss = int(_r.get("server_start") or 0)
+                    if _ss > 0:
+                        _smap[_rid] = _ss
                 for _r in rooms:
                     if not _r.get("area"):
                         _r["area"] = _amap.get(int(_r.get("room_id") or 0), "")
+                    # 开播时间以 controller 期望状态为准：寻播房挑选时曾用搜索接口的
+                    # live_time（可能是主播上一场、昨天），录进 sessions.server_start 后
+                    # 一直不改；controller 复核到真实开播时间后会更新 desired.server_start，
+                    # 这里优先显示它（仅当新值比库里更大、确实是同一场的新时间才采用）。
+                    _rid2 = int(_r.get("room_id") or 0)
+                    _ds = _smap.get(_rid2) or 0
+                    if _ds > int(_r.get("server_start") or 0):
+                        _r["server_start"] = _ds
             except Exception:
                 pass
             st["slots"]["used"] = len(rooms)

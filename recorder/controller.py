@@ -46,6 +46,26 @@ from bili_api import BiliApi  # noqa: E402
 _COOKIE_UID_RE = re.compile(r"(?:^|;\s*)DedeUserID\s*=\s*(\d+)")
 
 
+def to_ts(v) -> int:
+    """把接口里的开播时间统一成 Unix 秒：搜索接口给的是 "2026-12-19 15:59:00" 字符串，
+    room_init/getInfoByRoom 给的是秒级整数；取不到返回 0。"""
+    if v is None:
+        return 0
+    if isinstance(v, (int, float)):
+        return int(v)
+    s = str(v).strip()
+    if not s:
+        return 0
+    if s.isdigit():
+        return int(s)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            return int(time.mktime(time.strptime(s, fmt)))
+        except Exception:
+            continue
+    return 0
+
+
 def uid_from_cookie(cookie: str) -> str:
     """从 B 站 Cookie 里取 DedeUserID（数字 uid），取不到返回空串。"""
     m = _COOKIE_UID_RE.search(str(cookie or ""))
@@ -209,6 +229,14 @@ def _probe_dead(v, live_key: str, now: float) -> bool:
     if plk and live_key:
         return plk == live_key
     return now - ts <= 60
+
+
+def _probe_start(v) -> int:
+    """room_probe 里记下的「当前场次开播时间」（Unix 秒，没有为 0）。"""
+    try:
+        return int(v[3]) if len(v) > 3 and v[3] else 0
+    except (TypeError, ValueError, IndexError):
+        return 0
 
 
 def _atomic_json(path: str, obj) -> None:
@@ -1546,7 +1574,7 @@ class Controller:
     def _load_probe(self) -> dict[int, tuple]:
         """读上次的复核结论（room_init 结果）。重启后沿用，避免把已确认下播的房间重开一次。
 
-        元组是 (时间, live_status, live_key)。live_key 用来把「下播」结论绑到具体一场：
+        元组是 (时间, live_status, live_key, 开播时间)。live_key 用来把「下播」结论绑到具体一场：
         同一场一直有效（不会收尾又被列表开起来），换了新场立刻失效（不漏录）。
         老文件只有前两项，读进来 live_key 记空串、按 60 秒老规则处理。
         """
@@ -1557,7 +1585,8 @@ class Controller:
             for k, v in d.items():
                 try:
                     lk = str(v[2]) if len(v) > 2 else ""
-                    out[int(k)] = (float(v[0]), int(v[1]), lk)
+                    st_ts = int(v[3]) if len(v) > 3 and v[3] else 0
+                    out[int(k)] = (float(v[0]), int(v[1]), lk, st_ts)
                 except (TypeError, ValueError, IndexError):
                     continue
             return out
@@ -1569,7 +1598,8 @@ class Controller:
             out = {}
             for k, v in list(self._room_probe.items())[-4000:]:
                 out[str(k)] = [round(float(v[0]), 1), int(v[1]),
-                               (v[2] if len(v) > 2 else "")]
+                               (v[2] if len(v) > 2 else ""),
+                               (int(v[3]) if len(v) > 3 and v[3] else 0)]
             _atomic_json(self._probe_file(), out)
         except Exception:
             pass
@@ -1590,22 +1620,27 @@ class Controller:
         except Exception:
             return False
 
-    def _room_is_alive(self, rid: int) -> bool | None:
-        """单房真实开播状态：True/False；查不到（风控/网络）返回 None。
+    def _room_probe_info(self, rid: int) -> tuple[bool | None, int]:
+        """单房真实开播状态 + 当前场次开播时间（Unix 秒，取不到为 0）。
 
-        先走 room_init；被 -412/-352 风控（此时整个接口通常已挂全局，返回 None 会
-        让调用方 10 分钟暂停，先探测一次）时退回 getInfoByRoom —— 实测 2026-12-19
-        14:44 room_init 全局 -412，getInfoByRoom 仍正常返回 live_status。
-        两者都失败/非 0 → None（不下结论）。
+        返回 (alive, live_start_time)；alive 为 None 表示查不到（风控/网络）。
+        先走 room_init（live_status + live_time）；被 -412 风控时退回 getInfoByRoom
+        （room_info.live_status + room_info.live_start_time）。
+        live_start_time 用于纠正「搜索接口 live_time 是昨天旧场次开播时间」的问题：
+        搜到的候选如果是今天新开的一场，搜索返回的 live_time 还停在昨天旧值，
+        直接拿它当 server_start，卡片上「开播 昨天 21:36」看着就像昨天的直播间。
         """
         try:
             d = self.api.get(
                 "https://api.live.bilibili.com/room/v1/Room/room_init?id=%d" % int(rid),
                 retries=1)
             if int(d.get("code") or 0) == 0:
-                ls = (d.get("data") or {}).get("live_status")
+                data = d.get("data") or {}
+                ls = data.get("live_status")
                 if ls is not None:
-                    return int(ls) == 1
+                    st = int(ls) == 1
+                    lt = to_ts(data.get("live_time")) if st else 0
+                    return st, (lt if lt > 0 else 0)
         except Exception:
             pass
         try:
@@ -1616,10 +1651,16 @@ class Controller:
                 ri = (d.get("data") or {}).get("room_info") or {}
                 ls = ri.get("live_status")
                 if ls is not None:
-                    return int(ls) == 1
+                    st = int(ls) == 1
+                    lt = int(ri.get("live_start_time") or 0) if st else 0
+                    return st, (lt if lt > 0 else 0)
         except Exception:
             pass
-        return None
+        return None, 0
+
+    def _room_is_alive(self, rid: int) -> bool | None:
+        """单房真实开播状态：True/False；查不到（风控/网络）返回 None。"""
+        return self._room_probe_info(rid)[0]
 
     def _recheck_rooms(self, rooms: dict[int, dict], budget: int = 10) -> set[int]:
         """关注在播接口整段被限流时的兜底：用单房接口 room_init 逐个确认。
@@ -1665,8 +1706,11 @@ class Controller:
                     quiet.add(rid)
         except Exception:
             quiet = set()
-        todo = sorted(rooms, key=lambda r: (0 if int(r) in quiet else 1,
-                                            probe.get(int(r), (0.0, 0))[0])
+        # 轮转公平性：主键用「上次复核时间」（最久没查的先查），静默房只作次级优先。
+        # 以前静默优先是主键：只要静默房数量 ≥ budget，且它们一直在静默，非静默房
+        # 就永远排不进 todo（827096 的 probe 一直是 18:35 的旧结论，开播时间纠正不了）。
+        todo = sorted(rooms, key=lambda r: (probe.get(int(r), (0.0, 0))[0],
+                                            0 if int(r) in quiet else 1)
                       )[:max(1, budget)]
         dead: set[int] = set()
         ok = 0
@@ -1678,6 +1722,7 @@ class Controller:
                 continue
             lk = str((rooms.get(rid) or {}).get("live_key") or "")
             ls = None
+            start_ts = 0
             try:
                 d = self.api.get(
                     "https://api.live.bilibili.com/room/v1/Room/room_init?id=%d" % rid,
@@ -1688,11 +1733,13 @@ class Controller:
                 if data.get("live_status") is None:
                     raise ValueError("没有 live_status")
                 ls = int(data.get("live_status"))
+                if ls == 1:
+                    start_ts = to_ts(data.get("live_time"))
             except Exception:
                 pass
             if ls is None:
                 # room_init 被风控（-412 全局）时退回 getInfoByRoom；两者都失败才算查询失败
-                alive = self._room_is_alive(rid)
+                alive, got_start = self._room_probe_info(rid)
                 if alive is None:
                     fails += 1
                     if fails >= 2:
@@ -1702,15 +1749,24 @@ class Controller:
                         break
                     continue                     # 单次失败不下结论，下一轮再试
                 ls = 1 if alive else 0
+                start_ts = int(got_start or 0)
             else:
                 fails = 0
-            probe[rid] = (now, ls, lk)
+            # 已知的当前场次开播时间：同一场（live_key 相同）沿用上次记录，换了场就丢
+            _old_probe = probe.get(rid)
+            if (not start_ts) and (_old_probe is not None) and (len(_old_probe) > 3):
+                if str(_old_probe[2]) == lk:
+                    start_ts = _probe_start(_old_probe)
+            # 都拿不到真实值时，退而沿用房间字典里已有的 server_start（worker 回带的场次开播时间）
+            if not start_ts:
+                start_ts = to_ts((rooms.get(rid) or {}).get("server_start"))
+            probe[rid] = (now, ls, lk, int(start_ts if ls == 1 else 0))
             ok += 1
             if ls != 1:
                 # 接口说下播、但这场最近一分钟还有内容事件 → 以实际数据为准（record 为准），
                 # 记成"在播"，免得每 75 秒判一次下播又被 60 秒静默救回来（日志噪音 + 空指令）。
                 if self._recent_content(lk):
-                    probe[rid] = (now, 1, lk)
+                    probe[rid] = (now, 1, lk, 0)
                     self.log(f"[状态兜底] {rid} 接口说下播，但 {CONTENT_GRACE_SEC} 秒内还有内容事件，按在播处理")
                     continue
                 dead.add(rid)
@@ -1908,6 +1964,33 @@ class Controller:
                 "at": int(now), "item": "", "cands": 0, "started": 0, "rooms": [],
                 "ok": False, "error": str(e)[:160]}
 
+    def _fix_cand_start(self, cands: list[dict], src: str) -> None:
+        """纠正候选自带的开播时间（live_time）字段。
+
+        搜索接口给的是 "YYYY-MM-DD HH:MM:SS" 字符串，旧代码直接用 int(live_time or 0)
+        会抛 ValueError → 整个寻播来源被当成"拉取失败"重试；统一换成 Unix 秒。
+        另外搜索结果的 live_time 可能是主播上一场的开播时间（昨天）：先用 room_probe
+        里「当前在播」的真实开播时间兜底（30 分钟内）；没有记录的留给候选复核
+        时的 _room_probe_info 补齐真实的 live_start_time。
+        """
+        probe = getattr(self, "_room_probe", {}) or {}
+        now = time.time()
+        for c in cands or []:
+            try:
+                c["live_time"] = to_ts(c.get("live_time"))
+            except Exception:
+                c["live_time"] = 0
+            try:
+                rid = int(c.get("room_id") or 0)
+            except Exception:
+                rid = 0
+            if rid > 0:
+                v = probe.get(rid)
+                if v is not None and int(v[1]) == 1 and now - float(v[0]) <= 1800:
+                    st = _probe_start(v)
+                    if st > int(c.get("live_time") or 0):
+                        c["live_time"] = st
+
     def _discover_one(self, src: str, slots: int, want: dict[int, dict]) -> None:
         """跑来源的一个条目，结束后安排下一次（还有条目 → gap；走完一轮 → round）。"""
         st = self._sched[src]
@@ -1933,6 +2016,7 @@ class Controller:
             # 推荐流深页 + 分区过滤，页码随轮次轮换
             cands = self.api.area_candidates([(pid, aid)], page=1 + (rnd % 6), sort=sort)
             self._note_area_risk()
+        self._fix_cand_start(cands, src)
         started = self._pick_candidates(cands, slots, want, src)
         self.log("[寻播] %s · %s：候选 %d，启动 %d"
                  % (label, item_txt, len(cands or []), len(started)))
@@ -2080,18 +2164,18 @@ class Controller:
                 if time.time() - t0 > 8.0:
                     break                       # 时间预算：别把 15s 的 tick 拖太久
                 try:
-                    ls = self._room_is_alive(rid)
-                    if ls is None:
+                    alive, live_start = self._room_probe_info(rid)
+                    if alive is None:
                         raise ValueError("room_init/getInfoByRoom 均失败")
                     fails = 0
-                    if not ls:
+                    if not alive:
                         live_checked[rid] = {"dead": True}
                         self._seen[rid] = time.time()
                         self._seen_dirty = True
-                        probe[rid] = (now_chk, 0, "")
+                        probe[rid] = (now_chk, 0, "", 0)
                     else:
-                        live_checked[rid] = {"dead": False}
-                        probe[rid] = (now_chk, 1, "")
+                        live_checked[rid] = {"dead": False, "live_start": live_start}
+                        probe[rid] = (now_chk, 1, "", int(live_start or 0))
                 except Exception:
                     fails += 1
                     live_checked[rid] = {"dead": False}   # 查不了：保守保留
@@ -2125,6 +2209,19 @@ class Controller:
             if len(started) >= limit:
                 break
             self._seen[rid] = time.time()
+            cand_start = to_ts(c.get("live_time"))
+            # 搜索接口返回的 live_time 可能是主播上一场的开播时间（实测 2026-12-19：
+            # 827096 今天 15:59 新开播，搜索仍给昨天 22:07 → 卡片「开播 昨天 22:07」）。
+            # 候选复核时拿到真实当前场次开播时间（room_init/getInfoByRoom 的
+            # live_start_time）就优先用它；拿不到才退回候选自带的 live_time / 发现时刻。
+            verified_start = int((live_checked.get(rid) or {}).get("live_start") or 0)
+            if verified_start > 0 and cand_start > 0 and verified_start > cand_start:
+                # 只接受「比候选自带时间更新」的：避免把旧场次时间当新值
+                server_start = verified_start
+            elif verified_start > 0 and cand_start <= 0:
+                server_start = verified_start
+            else:
+                server_start = cand_start or verified_start or int(time.time())
             want[rid] = {
                 "room_id": rid,
                 "uid": int(c.get("uid") or 0),
@@ -2132,7 +2229,7 @@ class Controller:
                 "title": c.get("title") or "",
                 # 推荐流条目没有开播时间（live_time 字段缺失），兜底用发现时刻；
                 # 分区·最新开播/搜索已在接口层补齐真实开播时间
-                "server_start": int(c.get("live_time") or 0) or int(time.time()),
+                "server_start": server_start,
                 "source": "discover",
                 # 来自哪个寻播来源：重启后按来源词表补算优先词分用
                 "via": src,
@@ -2427,6 +2524,18 @@ class Controller:
             # 老场次没有分区：用备忘（历次状态查询/挑选时记下的）补上，用于前端展示
             if not st.get("area"):
                 st["area"] = self._area_memo.get(rid, "")
+            # 开播时间纠正：desired_state 里的 server_start 是挑选时记下的（旧数据
+            # 可能来自搜索接口的旧 live_time）；room_probe 复核到当前场次真实开播时间
+            # 且比现有值更新时，就以它为准（同一场 live_key 的结论有效；live_key 为空
+            # 的候选结论用 30 分钟窗口，见 _pick_candidates）。
+            _pv = self._room_probe.get(int(rid))
+            if _pv and int(_pv[1]) == 1:
+                _pstart = _probe_start(_pv)
+                _plk = str(_pv[2]) if len(_pv) > 2 else ""
+                _cur_lk = str(st.get("live_key") or "")
+                _ok_lk = (_plk == "") or (_plk == _cur_lk) or (not _cur_lk)
+                if _ok_lk and _pstart > 0 and _pstart > int(st.get("server_start") or 0):
+                    st["server_start"] = _pstart
             # 优先词分：本轮刚发现的直接取内存；controller 重启后内存为空 →
             # 用标题/名称重算兜底。重算值是**猜测**（分区命中拿不回来），
             # 只用于本轮排序，不写回字典、不落盘，避免覆盖真实分。
