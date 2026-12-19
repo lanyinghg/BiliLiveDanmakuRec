@@ -1758,7 +1758,7 @@ async function pageSearch(q, types, opts){
   const head = el('div','mb-3 rounded-xl border border-border/60 bg-card/40 px-3 py-2.5');
   const form = el('div','relative flex items-center');
   const inp = el('input','h-8.5 w-full rounded-md border border-border/70 bg-background/70 pl-3 pr-8 text-[13px] font-medium tracking-tight outline-none placeholder:text-muted-foreground');
-  inp.placeholder = '输入弹幕检索内容，例如：奶绿 珍珠 -无糖';
+  inp.placeholder = '弹幕内容（可留空；空格分词，-开头排除），例如：奶绿 珍珠 -无糖';
   inp.value = q || '';
   const go = el('button','absolute right-2 flex size-5 items-center justify-center rounded text-muted-foreground hover:text-foreground');
   go.innerHTML = '<svg viewBox="0 0 24 24" class="size-3.5" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>';
@@ -1837,11 +1837,11 @@ async function pageSearch(q, types, opts){
 
   app.appendChild(head);
 
-  if(!q) return;
+  if(!q && !OPTS.channel && !OPTS.uname) return;
   const body = el('div','flex flex-col gap-3');
   app.appendChild(body);
   body.appendChild(el('div','py-10 text-center text-xs text-muted-foreground',
-    '搜索中…先出 50 条，全站要扫 5,000 多万条弹幕，通常 5~15 秒；指定主播后会快很多。'));
+    '搜索中…先出 50 条，全站要扫 5,000 多万条弹幕，通常数秒；指定主播后会快很多（毫秒级）。'));
 
   // 首屏不要总数：全站扫一遍 5~10 秒，先让结果出来，条数单独再问
   const firstP = mkParams(q); firstP.set('count', '0');
@@ -2016,51 +2016,26 @@ async function pageQuery(){
   document.title = '查询 · BiliLiveDanmakuRec';
   clear(app);
   app.appendChild(el('h1','mb-4 text-base font-semibold','查询'));
-  const grid = el('div','grid gap-3 sm:grid-cols-2');
 
-  // 用户信息查询
+  // 统一查询：弹幕内容 / 主播 / 发言人 三个条件只要有一个非空就能查
+  // （原「用户信息查询」与「弹幕内容查询」合并到这一个卡片；uid 查记录/查直播保留为入口按钮）
   const c1 = el('div','rounded-xl border border-border/60 bg-card/40 p-4');
-  c1.appendChild(el('div','mb-3 text-sm font-semibold','用户信息查询'));
-  const uidInp = el('input','h-9 w-full rounded-lg border border-border/70 bg-background/70 px-3 text-sm outline-none placeholder:text-muted-foreground');
-  uidInp.placeholder = '请输入 uid';
-  uidInp.onkeydown = e=>{ if(e.key === 'Enter') btnRec.click(); };
-  c1.appendChild(uidInp);
-  const row = el('div','mt-3 flex gap-2');
-  const cls = 'rounded-lg border border-border/60 bg-card/60 px-3 py-1.5 text-xs font-medium hover:bg-muted';
-  const btnRec = el('button', cls, '查记录');
-  const btnLive = el('button', cls, '查直播');
-  btnRec.onclick = ()=>{
-    const v = uidInp.value.trim();
-    if(!v) { uidInp.focus(); return; }
-    location.hash = '#/user/' + v;
-  };
-  btnLive.onclick = ()=>{
-    const v = uidInp.value.trim();
-    if(!v) { uidInp.focus(); return; }
-    location.hash = '#/channel/' + v;
-  };
-  row.append(btnRec, btnLive);
-  c1.appendChild(row);
-  c1.appendChild(el('div','mt-2 text-[11px] leading-relaxed text-muted-foreground',
-    '查记录：这个 uid 在所有直播间的发言/互动；查直播：如果它是主播，进入其主页看全部场次。'));
-  grid.appendChild(c1);
-
-  // 弹幕内容查询
-  const c2 = el('div','rounded-xl border border-border/60 bg-card/40 p-4');
-  c2.appendChild(el('div','mb-3 text-sm font-semibold','弹幕内容查询'));
+  c1.appendChild(el('div','mb-3 text-sm font-semibold','查询'));
+  c1.appendChild(el('div','mb-2 text-[11px] text-muted-foreground',
+    '弹幕内容、主播、发言人任意填一项即可查询；都不填时不查。'));
   const mkInp = ph => el('input','h-9 w-full rounded-lg border border-border/70 bg-background/70 px-3 text-sm outline-none placeholder:text-muted-foreground', '');
-  const qInp = mkInp(); qInp.placeholder = '请输入内容（空格分隔多个词，-开头为排除词）';
+  const qInp = mkInp(); qInp.placeholder = '弹幕内容（空格分隔多个词，-开头为排除词，可留空）';
   const exInp = mkInp(); exInp.placeholder = '附加排除词（空格分隔，可选）';
-  const unInp = mkInp(); unInp.placeholder = '指定发言人（留空则为全站）';
+  const unInp = mkInp(); unInp.placeholder = '发言人（留空为全站）';
   const exRow = el('label','mt-2 flex items-center gap-2 text-xs text-muted-foreground');
   const exChk = el('input', ''); exChk.type = 'checkbox';
   exRow.append(exChk, el('span', null, '精确匹配（整条完全一致；默认为模糊包含）'));
 
   // 指定主播：和主页「搜索主播」一样按 主播名/曾用名/UID 搜出候选下拉，选中后填入 uid；
   // 也允许直接手输纯数字 uid / 直播间号（保留原来的用法）。
-  const chWrap = el('div','relative');
+  const chWrap = el('div','relative mt-2');
   const chInp = mkInp();
-  chInp.placeholder = '指定主播（搜主播名 / 曾用名 / UID，留空为全站）';
+  chInp.placeholder = '主播（搜主播名 / 曾用名 / UID，留空为全站）';
   chInp.autocomplete = 'off';
   chWrap.appendChild(chInp);
   const chSug = el('div','absolute left-0 top-full z-30 mt-1 hidden max-h-64 w-full overflow-auto ' +
@@ -2123,28 +2098,53 @@ async function pageQuery(){
     }
   };
 
-  [qInp, exInp, chWrap, unInp].forEach(i=>c2.appendChild(i));
-  c2.appendChild(exRow);
-  const go = el('button','mt-3 w-full rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90','搜索弹幕');
+  [qInp, chWrap, unInp, exInp].forEach(i=>c1.appendChild(i));
+  c1.appendChild(exRow);
+  const go = el('button','mt-3 w-full rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90','查询');
   go.onclick = ()=>{
     const q = qInp.value.trim();
-    if(!q){ qInp.focus(); return; }
+    const un = unInp.value.trim();
+    const chRaw = chInp.value.trim();
+    // 指定主播：从候选中选过 → 用选中的 uid；否则输入框里手输的（纯数字 uid / 房间号）
+    const chVal = chPick || (/^\d+$/.test(chRaw) ? chRaw : '');
+    if(!q && !chVal && !un){ qInp.focus(); return; }
     const ex = exInp.value.trim().split(/[\s,，]+/).filter(Boolean).map(w => '-' + w).join(' ');
     const p2 = new URLSearchParams();
-    p2.set('q', (q + (ex ? ' ' + ex : '')).trim());
-    // 指定主播：从候选中选过 → 用选中的 uid；否则输入框里手输的（纯数字 uid / 房间号）
-    const chRaw = chInp.value.trim();
-    const chVal = chPick || (/^\d+$/.test(chRaw) ? chRaw : '');
+    p2.set('q', (q + (ex && q ? ' ' + ex : (ex ? ex : ''))).trim());
     if(chVal) p2.set('channel', chVal);
-    if(unInp.value.trim()) p2.set('uname', unInp.value.trim());
+    if(un) p2.set('uname', un);
     if(exChk.checked) p2.set('exact', '1');
     location.hash = '#/search?' + p2.toString();
   };
   qInp.onkeydown = e=>{ if(e.key === 'Enter') go.click(); };
-  c2.appendChild(go);
-  grid.appendChild(c2);
+  chInp.onkeydown = e=>{ if(e.key === 'Enter' && !(!chPick && chInp.value.trim() && chFirstPick && !chSug.classList.contains('hidden'))) go.click(); };
+  c1.appendChild(go);
 
-  app.appendChild(grid);
+  // uid 快捷入口（原「用户信息查询」）：查记录 / 查直播
+  const uidRow = el('div','mt-3 flex flex-wrap items-center gap-2 border-t border-border/50 pt-3');
+  uidRow.appendChild(el('span','text-[11px] text-muted-foreground','按 UID：'));
+  const uidInp = el('input','h-8 w-40 rounded-lg border border-border/70 bg-background/70 px-3 text-xs outline-none placeholder:text-muted-foreground');
+  uidInp.placeholder = '输入 uid';
+  const cls = 'rounded-lg border border-border/60 bg-card/60 px-3 py-1.5 text-xs font-medium hover:bg-muted';
+  const btnRec = el('button', cls, '查记录');
+  const btnLive = el('button', cls, '查直播');
+  btnRec.onclick = ()=>{
+    const v = uidInp.value.trim();
+    if(!v){ uidInp.focus(); return; }
+    location.hash = '#/user/' + v;
+  };
+  btnLive.onclick = ()=>{
+    const v = uidInp.value.trim();
+    if(!v){ uidInp.focus(); return; }
+    location.hash = '#/channel/' + v;
+  };
+  uidInp.onkeydown = e=>{ if(e.key === 'Enter') btnRec.click(); };
+  uidRow.append(uidInp, btnRec, btnLive);
+  c1.appendChild(uidRow);
+  c1.appendChild(el('div','mt-1.5 text-[11px] leading-relaxed text-muted-foreground',
+    '查记录：这个 uid 在所有直播间的发言/互动；查直播：如果它是主播，进入其主页看全部场次。'));
+
+  app.appendChild(c1);
 }
 
 /* ---------- 改场次信息（真落盘：json + parquet + state.db + 重建索引） ----------
