@@ -3,10 +3,11 @@
 > 记录已踩过的坑、根因、处理方式与复盘；按「现象 → 原因 → 处理」组织。
 > 对应版本号/一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)，详细变更过程见 [CHANGELOG.md](./CHANGELOG.md)。
 > 新增 bug 修复：先在 [UPDATE_LOG.md](./UPDATE_LOG.md) 补编号行，再在这里记现象/根因/处理。
-> 版本号说明：历史版本 `7.x` 已统一改为 `0.7.x`，当前正式版本为 `1.0.0`。
+> 版本号说明：历史版本 `7.x` 已统一改为 `0.7.x`，当前正式版本为 `1.0.1`。
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 场次页一直显示「录制中」但其实没在录（灵溪-X 1931165310_1797615780 挂了 13 小时） | `monitor._start_room` 先 `open_session` 后选账号，账号全满/不可用时直接 return，库里留下 status=recording、0 事件的空行，worker `_live` 没登记 → 下播判定/收尾/归档都碰不到 | 已修（1.0.1 补充）：选账号提前到 open_session 之前；新增 `_reap_orphan_recordings()` 每 5 分钟收尾「不在 _live 且 0 事件」的残余 recording 行；遗留行已手动 closed |
 | 点导航「主页/直播/查询/盲盒」没反应，必须刷新 | 视图保活命中缓存时 `swapView` 没把全局 `app` 指回缓存的 `view-pane`（仍是 `appRoot`）；之后页面内重渲染（排序/定时器/切视图）会 `clear(appRoot)` 拆掉 pane，再点导航新页只追加在旧内容后面 | 已修（0.7.106）：缓存命中后 `app = hit.node`，重渲染回到 pane 内 |
 | 页面出现已下播的寻播房卡片不自动断、甚至还是绿色（realtime）；同一批房间反复「启动→下播复查→停→又被捞回」 | ① B 站搜索接口 `search_type=live` 对已下播房间仍返回 live_status=1（实测查 25 个搜索候选 23 个已死）；② room_init 全局 -412 风控时 `_recheck_rooms` 盲停 10 分钟复核；③ 寻播房确认下播时没写冷却表 | 已修（1.0.1）：`_pick_candidates` 前 8 个候选经 `_room_is_alive`（room_init→getInfoByRoom 兜底）复核，死房剔除并进冷却 + `_room_probe` 缓存；确认下播写 `_seen`；`_recheck_rooms` 同样走兜底接口 |
 | 表情表越来越乱：同一个包/收藏集/充电表情在几千个主播名下各存一份；通用表情与房间专属混在 `learned.rooms`；同名同图/同名不同图分不清 | `emoji_sweep` 扫到带 `[]` 的全局表情（扫裸名时）也写 `rooms[uid]`；`emoji_catalog --merge` 把 1073 个房间面板的 r1~r5 全部当房间条目；通用/专属只看名字不看 URL | 已修（1.0.1）：按三类 URL 对比清理（同 URL=通用删、不同 URL=专属覆盖留、`包名_`/`UPOWER_` 归全局去重）；sweep 只扫裸名且跳过同 URL 通用；merge 按档位分流并收口同名同 URL。learned 7.44→3.72MB，catalog 23.8→6.65MB；备份 `data/_emoji_cleanup_bak_20261219/` |

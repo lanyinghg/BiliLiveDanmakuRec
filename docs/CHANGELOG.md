@@ -4,6 +4,16 @@
 > 一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)；Bug 修复与踩坑复盘见 [BUGFIX_LOG.md](./BUGFIX_LOG.md)。
 > 文档中的「CHANGELOG 0.7.x」都指向这里的编号。
 
+## 2026-12-19 修复无账号可开时遗留「假录制中」空场次（1.0.1 补充）
+
+- 现象（用户反馈 15:26）：`#/rec/1931165310_1797615780`（灵溪-X）一直显示「录制中」，room_init 实际 live_status=0，worker 里根本没在录；库里 `sessions.status='recording'`、`event_count=0`，从 01:43:01 挂到 15:28。
+- 根因：`monitor._start_room()` 先 `open_session()` 建 recording 行、再选账号；01:43 账号全满/不可用时直接 `return` 日志「暂无可用账号…本轮暂不开录」，但库里已留下 recording 行，`_live` 没有登记 → 下播判定/收尾/归档都碰不到它，变成僵尸。15:12 网页手动停止时 worker 日志「当前没在录」只加入不录制名单，也没清库行。
+- 修复（`recorder/monitor.py`）：
+  - `_start_room` 把选账号挪到 `open_session` 之前，选不到账号直接返回不再建行；
+  - 新增 `_reap_orphan_recordings()`：worker 主循环每 5 分钟扫 `status='recording'` 且不在 `_live` 的房间，`event_count==0`（实测 events 行数）且 started_at 超过 60s 的直接 `close_session` 收尾并打日志；有数据的保守不动。
+- 现场处理：已把 `1931165310_1797615780` 手动改为 closed（0 条事件，无数据丢失），`/api/recorder` 的录制列表和场次页不再显示录制中；验证网页场次详情 status=closed。已下播的 31734872（猫猫头超厉害）按正常下播复查收尾。
+- 注意：worker 进程仍是 01:40 启动的旧代码，新 monitor 逻辑需下次重启录制端生效（重启会断所有 WS 重连，暂未动）。
+
 ## 2026-12-19 发布 1.0.1：修复主动寻播在接口被风控时不会自动断开的 bug（含 1.0.1~1.0.3 开发改动）
 
 - 现象（用户反馈）：页面上有几张已经下播的寻播房卡片没自动断，有的还显示绿色（realtime）。

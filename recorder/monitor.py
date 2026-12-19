@@ -1478,19 +1478,12 @@ class Monitor:
                 self.log(f"[{room_id}] 已在录制中（开播时间 {old_start} ≠ {server_start}），"
                          f"沿用原场次，不另建连接")
             return
-        live_key = self.store.open_session(
-            room_id=room_id,
-            uid=int(info.get("uid") or 0),
-            uname=info.get("uname") or "",
-            title=info.get("title") or "",
-            server_start=server_start,
-            source=src,
-            # 分区（「虚拟主播/虚拟日常」）：controller 从在播列表/寻播候选带过来
-            area=info.get("area") or "",
-        )
-        buf: list[dict] = []
         # 多账号：给这个房间选一个账号（controller 指定优先，否则按负载/容量/熔断
         # 现场调度；都不可用就暂时不开，等下一轮对齐再试）。记录归属供状态展示。
+        # 注意：选账号必须在 open_session 之前 —— 以前先 open_session 再选号，
+        # 选不到号直接 return 时库里已经留下一条 status='recording'、0 事件的空场次，
+        # 之后 worker 不在 _live 里、下播判定/收尾/归档全都碰不到它，它会一直挂在
+        # 「正在录制」里（2026-12-19 灵溪-X 1931165310_1797615780 就是这样僵尸了 13 小时）。
         acct_id = str(info.get("account") or "").strip()
         if acct_id:
             a = self._acct(acct_id)
@@ -1510,6 +1503,17 @@ class Monitor:
         if not acct_id:
             self.log(f"[{room_id}] 暂无可用账号（无 cookie / 全部满额 / 已停用），本轮暂不开录")
             return
+        live_key = self.store.open_session(
+            room_id=room_id,
+            uid=int(info.get("uid") or 0),
+            uname=info.get("uname") or "",
+            title=info.get("title") or "",
+            server_start=server_start,
+            source=src,
+            # 分区（「虚拟主播/虚拟日常」）：controller 从在播列表/寻播候选带过来
+            area=info.get("area") or "",
+        )
+        buf: list[dict] = []
         acct_api = self._acct_api(acct_id) or self.api
         with self._acct_lock:
             self._room_acct[room_id] = acct_id
@@ -1784,6 +1788,52 @@ class Monitor:
                 self.log(f"[归档] 已触发后台归档 room {room_id}（{st['live_key']}）")
             except Exception as e:
                 self.log(f"[归档] 触发失败（下次日常维护会补上）: {e}")
+
+    def _reap_orphan_recordings(self) -> None:
+        """把库里「status=recording 但 worker 没在录」的残留场次收尾成 closed。
+
+        什么时候会出现：open_session 建了 recording 行，但随后选账号失败/进程被杀/
+        连接没建起来，_live 里从没登记过它 → 下播判定、_stop_room、归档都碰不到它，
+        它会一直挂在「正在录制」里（2026-12-19 灵溪-X 1931165310_1797615780 就这样
+        僵尸了 13 小时，网页场次页还显示录制中）。
+        只收尾「0 事件 且 started_at 已过 60 秒」的：有事件的场次留给正常流程。
+        """
+        now_ms = int(time.time() * 1000)
+        try:
+            with self._lock:
+                live = set(self._live)
+        except Exception:
+            live = set()
+        try:
+            rows = self.store.con.execute(
+                "SELECT live_key, room_id, coalesce(started_at,0), coalesce(event_count,0) "
+                "FROM sessions WHERE status='recording'").fetchall()
+        except Exception:
+            return
+        orphan_live_keys = [r[0] for r in rows if int(r[1] or 0) not in live]
+        if not orphan_live_keys:
+            return
+        # 遗留的 recording 可能正处在「刚下发、还没来得及进 _live」的瞬间：等 60s 再判
+        recent_cut = now_ms - 60 * 1000
+        for r in rows:
+            lk, rid, started, evc = r[0], int(r[1] or 0), int(r[2] or 0), int(r[3] or 0)
+            if rid in live:
+                continue
+            if started and started > recent_cut and evc == 0:
+                continue
+            try:
+                n = self.store.event_count(lk)
+            except Exception:
+                n = evc
+            if n > 0:
+                continue          # 有数据的场次：交给正常下播/归档流程，不在这里硬关
+            try:
+                self.store.close_session(lk)
+            except Exception as e:
+                self.log(f"[收尾] 残留 recording {lk} 关闭失败: {e}")
+                continue
+            self.log(f"[收尾] 残留 recording 场次无数据，已收尾: {lk}（room {rid}，"
+                     f"worker 未在录，started_at={started}）")
 
     def _retry_pending_close(self) -> None:
         """补收尾：`close_session` 失败过的场次，隔 30 秒重试一次。
@@ -2176,8 +2226,16 @@ class Monitor:
                              daemon=True, name="resume").start()
         last_archive_check = time.time()
         last_prune = 0.0            # 0 → 启动后第一轮就跑一次
+        last_reap = 0.0
         while not self._stop.is_set():
             self._touch_heartbeat()
+            # 兜底：把「库里 recording 但 worker 没在录」的残留场次收尾（每 5 分钟一次）
+            if time.time() - last_reap > 300:
+                last_reap = time.time()
+                try:
+                    self._reap_orphan_recordings()
+                except Exception:
+                    pass
             # 兜底：归档进程失败 / 被系统杀掉时，这里每 10 分钟再补一次
             if time.time() - last_archive_check > 600:
                 last_archive_check = time.time()
