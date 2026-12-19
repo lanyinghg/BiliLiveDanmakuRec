@@ -259,6 +259,47 @@ function fillMessage(box, r){
   }
   box.textContent = raw;
 }
+/* 表情渲染 + 关键词高亮：搜索结果里既要显示表情图（整条/行内），又要标出命中的词。
+   文字段走 highlight（<mark>），表情段直接出 <img class="emj">。 */
+function fillMessageHL(box, r, q){
+  const raw = r.message || '';
+  const emUrl = r.emoji || ((raw.match(/^\[(https?:\/\/[^\]]+)\]$/) || [])[1]) || '';
+  if(emUrl){
+    const pic = biliImg(emUrl, '表情');
+    pic.className = 'emj';
+    pic.title = raw !== '[' + emUrl + ']' ? raw : '表情';
+    pic.addEventListener('error', ()=>{
+      if(!pic.isConnected) return;
+      if(pic.dataset.proxied){ pic.replaceWith(highlight(raw, q)); }
+    });
+    box.appendChild(pic);
+    return;
+  }
+  if(r.emoji_map && Object.keys(r.emoji_map).length){
+    let last = 0;
+    const re = /\[([^\[\]]{1,80})\]/g;
+    let m;
+    while((m = re.exec(raw))){
+      if(m.index > last) box.appendChild(highlight(raw.slice(last, m.index), q));
+      const u = r.emoji_map[m[1]];
+      if(u){
+        const pic = biliImg(u, m[1]);
+        pic.className = 'emj';
+        pic.title = m[1];
+        pic.addEventListener('error', ()=>{
+          if(pic.dataset.proxied) pic.replaceWith(highlight(m[0], q));
+        });
+        box.appendChild(pic);
+      }else{
+        box.appendChild(highlight(m[0], q));
+      }
+      last = re.lastIndex;
+    }
+    if(last < raw.length) box.appendChild(highlight(raw.slice(last), q));
+    return;
+  }
+  box.appendChild(highlight(raw, q));
+}
 async function postJSON(path, body){
   const r = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'},
                               body: JSON.stringify(body)});
@@ -1941,14 +1982,21 @@ async function pageSearch(q, types, opts){
     tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
     row.appendChild(tp);
     row.appendChild(el('span','t', r.ts ? fmtDT(r.ts) : ''));
-    const who = el('span','who', (r.uname || ('uid ' + (r.uid||''))) + (r.type === 4 ? ' ' : '：'));
-    who.title = 'uid ' + (r.uid || '');
+    const unameTxt = r.uname || (r.uid ? String(r.uid) : '') || '匿名';
+    const sep = r.type === 4 ? ' ' : '：';
+    let who;
+    if(r.uid){
+      who = a('#/user/' + r.uid, 'who', unameTxt + sep);
+      who.title = '查看用户 ' + unameTxt + ' 的全部互动（uid ' + r.uid + '）';
+    }else{
+      who = el('span','who', unameTxt + sep);
+    }
     row.appendChild(who);
     if(r.type === 4){
       row.appendChild(el('span','msg','进入了直播间'));
     }else{
       const msg = el('span','msg');
-      if(r.message) msg.appendChild(highlight(r.message, q));
+      fillMessageHL(msg, r, q);
       row.appendChild(msg);
       const pc = priceCell(r, 'price');
       if(pc.textContent) row.appendChild(pc);
@@ -3899,7 +3947,11 @@ function actRow(r, inGroup){
     line.appendChild(tp);
   }
   line.appendChild(el('span','t', r.ts ? fmtDT(r.ts) : ''));
-  const who = el('span','who', (r.uname || ('uid ' + (r.uid||''))) + (r.type === 4 ? ' ' : '：'));
+  const unameTxt = r.uname || (r.uid ? String(r.uid) : '') || '匿名';
+  const sep = r.type === 4 ? ' ' : '：';
+  const who = r.uid
+    ? a('#/user/' + r.uid, 'who', unameTxt + sep)
+    : el('span','who', unameTxt + sep);
   who.title = 'uid ' + (r.uid || '');
   line.appendChild(who);
   if(r.type === 4){

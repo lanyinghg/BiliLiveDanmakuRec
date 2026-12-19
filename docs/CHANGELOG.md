@@ -18,6 +18,11 @@
   - `loadActivity` 不再发 `order` 参数；`pageSearch` 的 `mkParams`/路由不再带 `order`（后端始终按最新在前返回、分页稳定；场次顺序不变）。
   - （保留）后端 `/api/user`、`/api/search`、`/api/search_danmaku`、`/api/live` 的 `order=asc|desc` 参数仍在，供其它调用方使用。
 
+- 2026-12-20 再补（用户截图反馈「名字点不开，表情不渲染」）：
+  - 搜索结果页 `#/search` 的弹幕行：发言人名字改为可点击链接 → `#/user/<uid>`（悬浮提示「查看用户 xxx 的全部互动」）；用户页 `actRow` 的发言人名字同样可点。
+  - 新增 `fillMessageHL(box, r, q)`：在搜索关键词高亮（`<mark>`）的同时按 `emoji` / `emoji_map` 渲染表情图（整条表情 → 图；行内 `[名字]` → 行内图；加载失败回退为原文高亮）。之前搜索结果只用 `highlight(r.message)` 画纯文本，所以 `[zero3_躺下]` 这类表情名直接显示成文字。后端 `/api/search` 与 `/api/search_danmaku` 本来就调用了 `enrich_emoji` 补好了 `emoji` 地址，缺的是前端渲染。
+  - `web/style.css` 补 `.uact-row a.who` / `.uact-card a.who`（蓝色可点、悬浮下划线）与 `.msg img.emj` 对齐。
+
 ## 2026-12-20 事件显示优化 + 互动记录增强（同场合并/正倒序/翻页/导出）
 
 - 事件显示（用户页 `#/user/<uid>`、`actRow`）改成新样式：

@@ -122,3 +122,10 @@ img.emj:hover{transform:scale(2.4);transform-origin:left center;
 .uact-tools select{height:24px;border:1px solid var(--border);border-radius:.375rem;padding:0 4px;font-size:11px;background:transparent;color:var(--muted-foreground)}
 .uact-tools .expbtn{height:24px;border:1px solid var(--border);border-radius:.375rem;padding:0 8px;font-size:11px;background:transparent;color:var(--muted-foreground)}
 .uact-tools .expbtn:hover{background:var(--muted)}
+
+/* 行内可点击的名字（发言人 → 用户页；组头主播名 .uact-head .who 已有同款样式） */
+.uact-row a.who{color:var(--info);text-decoration:none;cursor:pointer}
+.uact-row a.who:hover{text-decoration:underline}
+.uact-card a.who{color:var(--info);text-decoration:none;cursor:pointer}
+.uact-card a.who:hover{text-decoration:underline}
+.uact-row .msg img.emj,.uact-card .msg img.emj{vertical-align:-6px;margin:0 1px}
