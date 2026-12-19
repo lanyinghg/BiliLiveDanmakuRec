@@ -2069,7 +2069,8 @@ class Db:
     def search_text(self, text: str, channel: int | None, limit: int,
                     types=None, offset: int = 0, uname: str | None = None,
                     exact: bool = False, with_total: bool = False,
-                    count_cap: int = 0, uid: int | None = None):
+                    count_cap: int = 0, uid: int | None = None,
+                    order: str = "desc"):
         """搜归档弹幕。
 
         `with_total=True` 时返回 `(rows, total, capped)`，总数另跑一条 count（复用
@@ -2089,7 +2090,7 @@ class Db:
             epoch = 0
         ckey = (text, channel or 0, int(limit), int(max(0, offset)),
                 tuple(types or ()), uname or "", bool(exact), int(count_cap or 0),
-                int(uid or 0), epoch)
+                int(uid or 0), (str(order or "desc").lower()), epoch)
         now = time.time()
         with self._sc_lock:
             hit = self._search_cache.get(ckey)
@@ -2108,10 +2109,11 @@ class Db:
             else:
                 csql = f"SELECT count(*) FROM {src} e WHERE {' AND '.join(where)}"
                 total = int(con.execute(csql, sparams).fetchone()[0])
+        _dir = "ASC" if str(order or "desc").lower() == "asc" else "DESC"
         sql = f"""SELECT e.ts, e.message, e.price, e.type, s.channel_name, s.title,
                          s.channel_uid, e.live_key, s.live_id, e.uname, e.uid
                   FROM {src} e LEFT JOIN sessions s USING (live_key)
-                  WHERE {' AND '.join(where)} ORDER BY e.ts DESC
+                  WHERE {' AND '.join(where)} ORDER BY e.ts {_dir}
                   LIMIT {int(limit)} OFFSET {int(max(0, offset))}"""
         cur = con.execute(sql, sparams)
         cols = [c[0] for c in cur.description]
@@ -2128,7 +2130,8 @@ class Db:
 
     def search_text_cached_page(self, text: str, channel: int | None, types,
                                 offset: int, limit: int, uname: str | None = None,
-                                exact: bool = False, uid: int | None = None):
+                                exact: bool = False, uid: int | None = None,
+                                order: str = "desc"):
         """按页取结果，但「第一次翻页」时一次扫出最多 1000 条缓存起来，后续页从内存切。
 
         全库扫描（ILIKE + 13,800 个 parquet）一次 5~10s；用户点一次「加载更多」就
@@ -2141,9 +2144,10 @@ class Db:
             epoch = 0
         _t = tuple(types or ())
         _is_all = any(str(x).strip().lower() in ("all", "<all>") for x in _t)
+        _ord = "asc" if str(order or "desc").lower() == "asc" else "desc"
         key = (text, channel or 0, ("<ALL>",) if _is_all else _t, uname or "", bool(exact),
-               int(uid or 0), epoch)
-        k_all = (text, channel or 0, ("<ALL>",), uname or "", bool(exact), int(uid or 0), epoch)
+               int(uid or 0), _ord, epoch)
+        k_all = (text, channel or 0, ("<ALL>",), uname or "", bool(exact), int(uid or 0), _ord, epoch)
         now = time.time()
         with self._pc_lock:
             hit = self._page_cache.get(key)
@@ -2158,7 +2162,7 @@ class Db:
                 batch = [r for r in batch if int(r.get("type") or 0) in nums]
         else:
             batch = self.search_text(text, channel, self._PAGE_BATCH, types, 0,
-                                     uname, exact, uid=uid)
+                                     uname, exact, uid=uid, order=_ord)
             with self._pc_lock:
                 if len(self._page_cache) >= 8:
                     self._page_cache.pop(next(iter(self._page_cache)))
@@ -8277,6 +8281,8 @@ class Handler(BaseHTTPRequestHandler):
             uname = g("uname").strip() or None
             _uids = g("uid").strip()
             uid = int(_uids) if _uids.isdigit() and int(_uids) > 0 else None
+            _order = (g("order", "desc") or "desc").strip().lower()
+            _order = "asc" if _order == "asc" else "desc"
             # 四个条件（弹幕内容 q / 主播 channel / 发言人 uname 或 uid）只要有一个非空就查：
             # 以前要求 q 必填，用户想「只看某主播/某发言人的弹幕」还得先打个字。
             if not (q or ch or uname or uid):
@@ -8313,12 +8319,12 @@ class Handler(BaseHTTPRequestHandler):
                     if want_count:
                         out["danmaku"], hits, capped = DB.search_text(
                             q, ch, lim, tsel, 0, uname, exact,
-                            with_total=True, count_cap=1000, uid=uid)
+                            with_total=True, count_cap=1000, uid=uid, order=_order)
                     else:
                         # 首屏也走「整批缓存」：一次扫出最多 1000 条，首屏 50 + 后续
                         # 「加载更多」都从内存切片（全扫只做一次，翻页不用再等）。
                         out["danmaku"] = DB.search_text_cached_page(
-                            q, ch, tsel, 0, lim, uname, exact, uid=uid)
+                            q, ch, tsel, 0, lim, uname, exact, uid=uid, order=_order)
                         hits, capped = 0, False
                     out["idxCount"] = len(out["danmaku"])   # 索引里这批的条数（翻页 offset 用它）
                     out["hits"] = hits
@@ -8372,13 +8378,15 @@ class Handler(BaseHTTPRequestHandler):
             _u = g("uid").strip()
             uid = int(_u) if _u.isdigit() and int(_u) > 0 else None
             exact = g("exact") == "1"
+            _order = (g("order", "desc") or "desc").strip().lower()
+            _order = "asc" if _order == "asc" else "desc"
             items, total = [], 0
             # 单字也放行——翻页场景手上已经有过滤条件（主播 / 发言人），成本可控
             if (q or ch or uname or uid) and DB.has_index:
                 try:
                     # 翻页不再数总数：页面首屏已经单独问过条数了，这里再数一遍
                     # 就是白扫 5,000 万行（实测多 5 秒）。
-                    items = DB.search_text_cached_page(q, ch, tsel, offset, limit, uname, exact, uid=uid)
+                    items = DB.search_text_cached_page(q, ch, tsel, offset, limit, uname, exact, uid=uid, order=_order)
                     total = 0
                 except Exception as e:
                     return self.send_json({"items": [], "total": 0, "error": str(e)[:80]})

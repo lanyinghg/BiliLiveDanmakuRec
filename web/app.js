@@ -1801,6 +1801,7 @@ async function pageSearch(q, types, opts){
     if(OPTS.uname) p.set('uname', OPTS.uname);
     if(OPTS.uid) p.set('uid', OPTS.uid);
     if(OPTS.exact) p.set('exact', '1');
+    if(OPTS.order === 'asc') p.set('order', 'asc');
     return p;
   };
   const submit = ()=>{ location.hash = '#/search?' + mkParams(inp.value.trim()).toString(); };
@@ -1934,23 +1935,26 @@ async function pageSearch(q, types, opts){
     body.appendChild(list);
   }
 
-  // 单条结果渲染（初始 + 加载更多共用）
-  const dmCard = r=>{
-    const card = el('div','rounded-lg border border-border/60 bg-card/30 px-3 py-2');
-    const top = el('div','flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground');
-    const tp = el('span','shrink-0 rounded px-1 py-0.5 text-[10px] font-semibold', TYPE_NAME[r.type] || String(r.type));
+  // 单条结果渲染（新样式：时间 + 发言人：内容）
+  const dmRow = r=>{
+    const row = el('div','uact-row' + (r.type === 4 ? ' enter' : ''));
+    const tp = el('span','tp', TYPE_NAME[r.type] || String(r.type));
     tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
-    tp.style.background = 'color-mix(in oklab, ' + (TYPE_COLOR[r.type] || 'var(--muted-foreground)') + ' 14%, transparent)';
-    top.appendChild(tp);
-    if(r.uname) top.appendChild(el('span','font-medium text-foreground', r.uname));
-    top.appendChild(el('span', null, fmtDT(r.ts)));
-    if(r.channel_name) top.appendChild(a('#/channel/' + r.channel_uid, 'text-info hover:underline', r.channel_name));
-    if(r.title) top.appendChild(a(liveHref(r), 'truncate text-info hover:underline', r.title.slice(0,20)));
-    card.appendChild(top);
-    const msg = el('div','mt-0.5 text-[13px]');
-    msg.appendChild(highlight(r.message || '', q));
-    card.appendChild(msg);
-    return card;
+    row.appendChild(tp);
+    row.appendChild(el('span','t', r.ts ? fmtDT(r.ts) : ''));
+    const who = el('span','who', (r.uname || ('uid ' + (r.uid||''))) + (r.type === 4 ? ' ' : '：'));
+    who.title = 'uid ' + (r.uid || '');
+    row.appendChild(who);
+    if(r.type === 4){
+      row.appendChild(el('span','msg','进入了直播间'));
+    }else{
+      const msg = el('span','msg');
+      if(r.message) msg.appendChild(highlight(r.message, q));
+      row.appendChild(msg);
+      const pc = priceCell(r, 'price');
+      if(pc.textContent) row.appendChild(pc);
+    }
+    return row;
   };
 
   if((d.danmaku || []).length){
@@ -1959,70 +1963,137 @@ async function pageSearch(q, types, opts){
     scopeEl = el('div','mt-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground',
       scopeName + ' · ' + (d.hits ? fmtN(d.hits) + (d.hitsCapped ? '+' : '') : '…') + ' 条命中');
     body.appendChild(scopeEl);
-    const list = el('div','flex flex-col gap-1.5');
+
+    // 工具条：时间排序 + 同场次合并开关
+    const sbar = el('div','uact-tools');
+    const mkSortBtn = ()=> {
+      const b = el('button', null, (OPTS.order === 'asc' ? '时间：最早在前' : '时间：最新在前'));
+      b.title = '切换事件的时间顺序（重新查询）';
+      b.onclick = ()=>{
+        const p = mkParams(q, tsel.join(','));
+        if(OPTS.order === 'asc') p.delete('order'); else p.set('order', 'asc');
+        location.hash = '#/search?' + p.toString();
+      };
+      return b;
+    };
+    sbar.appendChild(mkSortBtn());
+    const mWrap = el('label','uact-seg');
+    const mChk = el('input',''); mChk.type = 'checkbox'; mChk.checked = true;
+    mWrap.append(mChk, el('span', null, '同场次弹幕合并'));
+    mWrap.title = '按场次把同一直播间的弹幕/进场/礼物放在同一张卡片里';
+    sbar.appendChild(mWrap);
+    body.appendChild(sbar);
+
+    const list = el('div','flex flex-col gap-2');
+    body.appendChild(list);
     const seen = new Set();
-    // 指纹含 live_key：同一弹幕在备份和录制两份来源都出现时去重，
-    // 不同场次的相同弹幕（live_key 不同）不会误删
     const fp = r => r.ts + '_' + r.uid + '_' + (r.live_key || '') + '_' + (r.message || '').slice(0, 30);
+
+    const drawGrouped = (rows)=>{
+      clear(list);
+      const items = rows.slice();
+      if(!mChk.checked){
+        items.forEach(r=> list.appendChild(dmRow(r)));
+        return;
+      }
+      // 按场次分组：live_key 相同 = 同一直播间同一场
+      const groups = new Map();
+      items.forEach(r=>{
+        const k = String(r.live_key || r.live_id || '') || ('solo_' + r.ts + '_' + r.uid);
+        if(!groups.has(k)) groups.set(k, []);
+        groups.get(k).push(r);
+      });
+      const frag = document.createDocumentFragment();
+      groups.forEach((grp)=>{
+        const first = grp[0];
+        const card = el('div','uact-group');
+        const hd = el('div','uact-head');
+        const who = first.channel_name || first.channel_uid || '';
+        const title = first.title || '';
+        if(who){
+          const nm = a('#/channel/' + first.channel_uid, 'who', who);
+          hd.appendChild(nm);
+        }
+        if(title){
+          const t = a(liveHref(first), 'ttl', title);
+          t.title = title;
+          hd.appendChild(t);
+        }
+        hd.appendChild(el('span','cnt', grp.length + ' 条'));
+        card.appendChild(hd);
+        grp.forEach(r=> card.appendChild(dmRow(r)));
+        frag.appendChild(card);
+      });
+      list.appendChild(frag);
+    };
+
+    // 翻页：每页 pageSizeAll 条；首次数据来自 /api/search 首屏（limit 50），翻页走 /api/search_danmaku
+    const PAGE_SIZE = 100;
+    let all = [];
     d.danmaku.forEach(r=>{
       const k = fp(r);
       if(seen.has(k)) return;
       seen.add(k);
-      list.appendChild(dmCard(r));
+      all.push(r);
     });
-    body.appendChild(list);
+    drawGrouped(all);
+    mChk.onchange = ()=> drawGrouped(all);
 
-    // 加载更多：第一批 200 条只是开头，命中多时继续翻
-    // offset 只用「索引里返回的条数」——录制端补进来的那几条不在索引里，
-    // 拿合并后的长度当 offset 会跳过索引里的前几条（指定主播时尤其明显）。
-    let offset = (d.idxCount ?? (d.danmaku || []).length);
-    let totalHits = d.hits || 0;          // 0 = 还没数（首屏不算总数）
-    // 不知道总数时，只要这一页装满了就认为「可能还有」
-    const maybeMore = d.hitsCapped ? true
-      : (totalHits ? totalHits > seen.size : (d.danmaku || []).length >= (d.limit || 50));
-    if(maybeMore){
-      const moreWrap = el('div','mt-2 flex justify-center');
-      let cappedFlag = !!d.hitsCapped;
-      const moreLabel = ()=> `加载更多（已显示 ${fmtN(seen.size)}` +
-        (totalHits ? ` / ${fmtN(totalHits)}${cappedFlag ? '+' : ''}` : '') + '）';
-      const more = el('button','rounded-md border border-border/60 bg-card/40 px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted',
-        moreLabel());
-      // 条数后到：到了就把按钮上的「/ 总数」补上
-      applyCount = (hits, capped)=>{
-        totalHits = hits;
-        cappedFlag = !!capped;
-        if(!more.disabled && more.textContent !== '没有更多了') more.textContent = moreLabel();
+    let curPage = 0;                    // 0 = 首屏页
+    let totalHits = d.hits || 0;        // 0 = 还没数
+    let cappedFlag = !!d.hitsCapped;
+    const pages = ()=> Math.max(1, Math.ceil((totalHits || all.length) / PAGE_SIZE));
+    const pager = el('div','uact-pager');
+    body.appendChild(pager);
+
+    const goPage = async (pg)=>{
+      pg = Math.max(0, pg);
+      // 第 0 页：首屏数据（/api/search limit 50）之外还要翻页的话，同样走 search_danmaku 的分批缓存
+      try{
+        const pq = mkParams(q);
+        if(OPTS.order === 'asc') pq.set('order','asc');
+        pq.set('offset', pg * PAGE_SIZE);
+        pq.set('limit', PAGE_SIZE);
+        const nd = await api('/api/search_danmaku?' + pq.toString());
+        const rows = (nd.items || []).slice();
+        // 去重（跨页同一条）
+        const uniq = [];
+        const s2 = new Set();
+        rows.forEach(r=>{ const k = fp(r); if(s2.has(k)) return; s2.add(k); uniq.push(r); });
+        all = uniq;
+        seen.clear(); uniq.forEach(r=> seen.add(fp(r)));
+        curPage = pg;
+        drawGrouped(all);
+        // 从第 1 页开始按页分页：上一页/下一页 重新请求
+        renderSearchPager();
+      }catch(e){
+        list.appendChild(emptyBox('读取失败：' + e.message));
+      }
+    };
+
+    const renderSearchPager = ()=>{
+      clear(pager);
+      const total = totalHits || all.length;
+      const pagesN = Math.max(1, Math.ceil(total / PAGE_SIZE));
+      const cur = curPage + 1;
+      const btn = (label, disabled, onClick)=>{
+        const b = el('button', null, label);
+        b.disabled = !!disabled;
+        if(!disabled && onClick) b.onclick = onClick;
+        return b;
       };
-      more.onclick = async ()=>{
-        more.textContent = '加载中…';
-        more.disabled = true;
-        try{
-          const pq = mkParams(q);
-          pq.set('offset', offset);
-          pq.set('limit', 100);
-          const nd = await api('/api/search_danmaku?' + pq.toString());
-          let added = 0;
-          (nd.items || []).forEach(r=>{
-            const k = fp(r);
-            if(seen.has(k)) return;
-            seen.add(k);
-            list.appendChild(dmCard(r));
-            added++;
-          });
-          offset += (nd.items || []).length;
-          if(!(nd.items || []).length || !added){
-            more.textContent = '没有更多了';
-          } else {
-            more.textContent = moreLabel();
-            more.disabled = false;
-          }
-        }catch(e){
-          more.textContent = '加载失败：' + e.message;
-        }
-      };
-      moreWrap.appendChild(more);
-      body.appendChild(moreWrap);
-    }
+      pager.appendChild(btn('« 首页', cur <= 1, ()=> goPage(0)));
+      pager.appendChild(btn('‹ 上一页', cur <= 1, ()=> goPage(cur - 2)));
+      pager.appendChild(el('span', null, `第 ${fmtN(cur)} / ${fmtN(pagesN)} 页 · 共 ${fmtN(total)}${cappedFlag ? '+' : ''} 条`));
+      pager.appendChild(btn('下一页 ›', cur >= pagesN, ()=> goPage(cur)));
+      pager.appendChild(btn('末页 »', cur >= pagesN, ()=> goPage(pagesN - 1)));
+    };
+    renderSearchPager();
+    applyCount = (hits, capped)=>{
+      totalHits = hits || 0;
+      cappedFlag = !!capped;
+      renderSearchPager();
+    };
   }
 
   if(!d.channels.length && !d.sessions.length && !(d.danmaku || []).length){
@@ -3689,6 +3760,85 @@ function renderPager(){
   pg.appendChild(el('span', null, `第 ${fmtN(cur)} / ${fmtN(pages)} 页 · 共 ${fmtN(total)} 条`));
   pg.appendChild(btn('下一页 ›', cur >= pages, ()=> loadActivity(cur)));
   pg.appendChild(btn('末页 »', cur >= pages, ()=> loadActivity(pages - 1)));
+}
+
+/* ---------- 查人页里的盲盒盈亏 ---------- */
+async function loadUserBlind(uid, box){
+  const bm = v => '¥' + Number(v || 0).toLocaleString('zh-CN',
+    {minimumFractionDigits:2, maximumFractionDigits:2});
+  const pnl = v => {
+    const sp = el('span','tabular-nums font-semibold', (v > 0 ? '+' : '') + bm(v));
+    sp.style.color = v > 0 ? '#e5484d' : (v < 0 ? '#30a46c' : '');
+    return sp;
+  };
+  let d = null;
+  try{ d = await api('/api/user/' + uid + '/blind'); }catch(e){ return; }
+  if(!d || d.error || !d.summary) return;
+  const s = d.summary;
+  clear(box);
+  box.style.display = '';
+
+  const hd = el('div','mb-2.5 flex flex-wrap items-baseline gap-2');
+  hd.appendChild(el('span','text-sm font-semibold','盲盒盈亏'));
+  hd.appendChild(el('span','text-[11px] text-muted-foreground','跨全部已录制的直播间'));
+  hd.appendChild(a('#/blind','ml-auto text-[11px] text-info hover:underline','全部盲盒 →'));
+  box.appendChild(hd);
+
+  if(!s.count){
+    box.appendChild(el('div','py-3 text-center text-xs text-muted-foreground','这个人在已录制的场次里没有盲盒开盒记录'));
+    return;
+  }
+
+  const cols = el('div','flex flex-wrap items-center gap-3 tabular-nums sm:gap-5');
+  cols.appendChild(statBlock('开盒次数', fmtN(s.boxes || s.count)));
+  cols.appendChild(statBlock('涉及场次', fmtN(s.sessions || 0)));
+  cols.appendChild(statBlock('开出价值', bm(s.gift_value)));
+  cols.appendChild(statBlock('实付', bm(s.paid_value)));
+  const pf = el('div','stat');
+  pf.appendChild(el('span','k','净盈亏'));
+  pf.appendChild(pnl(s.profit || 0));
+  cols.appendChild(pf);
+  box.appendChild(cols);
+  box.appendChild(el('div','mt-2 text-[11px] text-muted-foreground',
+    '盈亏 = 开出价值 − 实付；正值=用户赚（主播亏），负值=用户亏。数据来自录制库，含历史回填。'));
+
+  const gifts = d.gifts || [];
+  if(gifts.length){
+    const gb = el('div','mt-3 border-t border-border/40 pt-3');
+    gb.appendChild(el('div','mb-1.5 text-[11px] text-muted-foreground','开出的礼物'));
+    const wrap = el('div','flex flex-wrap gap-1.5');
+    gifts.forEach(g=>{
+      const chip = el('div','flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/40 px-2 py-1 text-[11px]');
+      chip.appendChild(el('span','max-w-[10rem] truncate', g.name + ' ×' + fmtN(g.num)));
+      chip.appendChild(pnl(g.profit));
+      chip.title = '开出 ' + bm(g.gift_value) + ' · 实付 ' + bm(g.paid_value);
+      wrap.appendChild(chip);
+    });
+    gb.appendChild(wrap);
+    box.appendChild(gb);
+  }
+
+  const rows = d.sessions || [];
+  if(rows.length){
+    const sb = el('div','mt-3 border-t border-border/40 pt-3');
+    sb.appendChild(el('div','mb-1.5 text-[11px] text-muted-foreground','最近开盒的场次'));
+    const tbl = el('div','flex flex-col gap-1');
+    rows.slice(0, 8).forEach(r=>{
+      const row = el('div','flex items-center gap-2 rounded-lg px-1 py-1 text-[11px] hover:bg-muted/40');
+      const nm = r.channel
+        ? a('#/channel/' + r.channel, 'w-40 shrink-0 truncate text-info hover:underline', r.uname || ('uid ' + r.channel))
+        : el('span','w-40 shrink-0 truncate', r.uname || '(未知)');
+      nm.title = r.uname || '';
+      row.appendChild(nm);
+      row.appendChild(el('span','min-w-0 flex-1 truncate text-muted-foreground', r.title || ''));
+      row.appendChild(el('span','shrink-0 text-muted-foreground', fmtN(r.count) + ' 次'));
+      row.appendChild(el('span','w-24 shrink-0 text-right text-muted-foreground', '开出 ' + bm(r.gift_value)));
+      row.appendChild(pnl(r.profit));
+      tbl.appendChild(row);
+    });
+    sb.appendChild(tbl);
+    box.appendChild(sb);
+  }
 }
 
 function renderUserHead(d){
@@ -7136,7 +7286,7 @@ async function route(){
     else if((m = path.match(/^\/live\/([^/]+)$/))) await pageLive(m[1]);
     else if((m = path.match(/^\/user(?:\/(\d+))?$/))) await pageUser(m[1] || '');
     else if(path === '/search') await pageSearch(qs.get('q') || '', qs.get('types') || '0',
-        { channel: qs.get('channel') || '', uname: qs.get('uname') || '', uid: qs.get('uid') || '', exact: qs.get('exact') === '1' });
+        { channel: qs.get('channel') || '', uname: qs.get('uname') || '', uid: qs.get('uid') || '', exact: qs.get('exact') === '1', order: qs.get('order') === 'asc' ? 'asc' : '' });
     else if(path === '/query'){ document.title = '查询 · BiliLiveDanmakuRec'; await pageQuery(); }
     else if(path === '/blind'){ document.title = '盲盒盈亏 · BiliLiveDanmakuRec'; await pageBlind(); }
     else if(path === '/settings'){ document.title = '参数设置 · BiliLiveDanmakuRec'; await pageSettings(); }

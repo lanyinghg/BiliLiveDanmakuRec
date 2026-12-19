@@ -6,6 +6,12 @@
 
 - 2026-12-20 追加：**发言人框支持填 UID**——输入纯数字时按发言人 uid 精确查（`e.uid = ?`，新增 `uid` 查询参数，贯穿 `/api/search`、`/api/search_count`、`/api/search_danmaku`、`_search_where`/`count_hits_capped`/`search_text`/`search_text_cached_page`），不再拿数字去 `uname ILIKE` 模糊匹配名字；搜索结果页会显示「发言人 uid xxx」标签并可移除。实测 uid-only 查询有结果（例如 uid 3546618687130238 9 条、2132180406 4 条）。之前「只填 uid 搜不到」正是因为 uid 被当名字模糊匹配。
 
+- 2026-12-20 补充修复（用户反馈「loadUserBlind is not defined」「查询的事件显示你咋不改」）：
+  - 重写用户页时误删了 `loadUserBlind`（盲盒盈亏卡片）→ 从上一版本恢复。原因：替换代码块时把整段（loadActivity 与 renderUserHead 之间）当旧代码删了，其中夹着 loadUserBlind。
+  - 查询结果页（`#/search` 的弹幕结果）也改成同样的新样式：`时间` + `发言人：内容`（进场 `进入了直播间`、礼物带价格），并按 `live_key` 场次分组（头部 `主播名 标题` + `N 条`），有「同场次弹幕合并」开关、`时间：最新在前/最早在前` 按钮、页码翻页（每页 100，`« ‹ 第x/y页 › »`）替代「加载更多」。
+  - 后端 `/api/search`、`/api/search_danmaku` 支持 `order=asc|desc`（`search_text`/`search_text_cached_page` 的 SQL `ORDER BY e.ts ASC|DESC` 与缓存键含 order）。
+  - 场次页（`#/live`）也加了 `order` 排序与页码翻页（`/api/live` 显式按 ts 排序）——上一轮已做。
+
 ## 2026-12-20 事件显示优化 + 互动记录增强（同场合并/正倒序/翻页/导出）
 
 - 事件显示（用户页 `#/user/<uid>`、`actRow`）改成新样式：
