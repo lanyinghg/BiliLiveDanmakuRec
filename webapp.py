@@ -2001,8 +2001,13 @@ class Db:
         return "v_events", None
 
     def _search_where(self, text: str, channel: int | None, types=None,
-                      uname: str | None = None, exact: bool = False) -> list[str]:
-        """搜索条件的 WHERE 片段（search_text / 只数条数 共用一套，免得两边跑偏）。"""
+                      uname: str | None = None, exact: bool = False,
+                      uid: int | None = None) -> list[str]:
+        """搜索条件的 WHERE 片段（search_text / 只数条数 共用一套，免得两边跑偏）。
+
+        uid = 发言人 uid（精确 e.uid=?）；uname = 发言人名称（模糊 e.uname ILIKE）。
+        指定 uid 时不用再按名字猜。
+        """
         inc, exc = self._split_query(text)
         where: list[str] = []
         if exact:
@@ -2012,7 +2017,7 @@ class Db:
                 where.append(_emoji_sql(w))
         for w in exc:
             where.append(f"e.message NOT ILIKE '%{w.replace(chr(39), chr(39) * 2)}%'")
-        if not where and not (channel or uname):
+        if not where and not (channel or uname or uid):
             where = ["0=1"]           # 什么条件都没有：别扫全库，直接空
         where.append(self._type_where(types))
         if channel:
@@ -2020,11 +2025,13 @@ class Db:
         if uname:
             u = uname.replace("'", "''")
             where.append(f"e.uname ILIKE '%{u}%'")
+        if uid:
+            where.append(f"e.uid = {int(uid)}")
         return where
 
     def count_hits_capped(self, text: str, channel: int | None, types=None,
                           uname: str | None = None, exact: bool = False,
-                          cap: int = 1000) -> tuple[int, bool]:
+                          cap: int = 1000, uid: int | None = None) -> tuple[int, bool]:
         """只数到 cap 条就停：常用词不用把全库数完，页面显示「1000+」。
 
         结果缓存 120 秒（键同 search_text）和翻页整批缓存共用同一份扫描思路：
@@ -2035,13 +2042,13 @@ class Db:
         except OSError:
             epoch = 0
         ckey = (text, channel or 0, tuple(types or ()), uname or "", bool(exact),
-                int(cap), epoch)
+                int(cap), int(uid or 0), epoch)
         now = time.time()
         with self._sc_lock:
             hit = self._count_cache.get(ckey)
             if hit and now - hit[0] < 120:
                 return hit[1]
-        where = " AND ".join(self._search_where(text, channel, types, uname, exact))
+        where = " AND ".join(self._search_where(text, channel, types, uname, exact, uid))
         src, sparams = self._src_sql(channel)
         con = self._duck()
         sql = (f"SELECT count(*) FROM (SELECT 1 FROM {src} e WHERE {where} "
@@ -2057,7 +2064,7 @@ class Db:
     def search_text(self, text: str, channel: int | None, limit: int,
                     types=None, offset: int = 0, uname: str | None = None,
                     exact: bool = False, with_total: bool = False,
-                    count_cap: int = 0):
+                    count_cap: int = 0, uid: int | None = None):
         """搜归档弹幕。
 
         `with_total=True` 时返回 `(rows, total, capped)`，总数另跑一条 count（复用
@@ -2067,7 +2074,7 @@ class Db:
         `count_cap>0` 时只数到 cap 条就停（`count(*) from (... limit cap+1)`），
         命中很多的常用词不用把 5,000 万行数完；返回的 capped=True 表示「至少这么多」。
         """
-        where = self._search_where(text, channel, types, uname, exact)
+        where = self._search_where(text, channel, types, uname, exact, uid)
         src, sparams = self._src_sql(channel)
         # 同一个词反复搜（来回切类型、翻页回去）没必要每次重扫。索引重建后 mtime 变，
         # 键里带上它，重建完自然失效。
@@ -2076,7 +2083,8 @@ class Db:
         except OSError:
             epoch = 0
         ckey = (text, channel or 0, int(limit), int(max(0, offset)),
-                tuple(types or ()), uname or "", bool(exact), int(count_cap or 0), epoch)
+                tuple(types or ()), uname or "", bool(exact), int(count_cap or 0),
+                int(uid or 0), epoch)
         now = time.time()
         with self._sc_lock:
             hit = self._search_cache.get(ckey)
@@ -2115,7 +2123,7 @@ class Db:
 
     def search_text_cached_page(self, text: str, channel: int | None, types,
                                 offset: int, limit: int, uname: str | None = None,
-                                exact: bool = False):
+                                exact: bool = False, uid: int | None = None):
         """按页取结果，但「第一次翻页」时一次扫出最多 1000 条缓存起来，后续页从内存切。
 
         全库扫描（ILIKE + 13,800 个 parquet）一次 5~10s；用户点一次「加载更多」就
@@ -2128,8 +2136,9 @@ class Db:
             epoch = 0
         _t = tuple(types or ())
         _is_all = any(str(x).strip().lower() in ("all", "<all>") for x in _t)
-        key = (text, channel or 0, ("<ALL>",) if _is_all else _t, uname or "", bool(exact), epoch)
-        k_all = (text, channel or 0, ("<ALL>",), uname or "", bool(exact), epoch)
+        key = (text, channel or 0, ("<ALL>",) if _is_all else _t, uname or "", bool(exact),
+               int(uid or 0), epoch)
+        k_all = (text, channel or 0, ("<ALL>",), uname or "", bool(exact), int(uid or 0), epoch)
         now = time.time()
         with self._pc_lock:
             hit = self._page_cache.get(key)
@@ -2144,7 +2153,7 @@ class Db:
                 batch = [r for r in batch if int(r.get("type") or 0) in nums]
         else:
             batch = self.search_text(text, channel, self._PAGE_BATCH, types, 0,
-                                     uname, exact)
+                                     uname, exact, uid=uid)
             with self._pc_lock:
                 if len(self._page_cache) >= 8:
                     self._page_cache.pop(next(iter(self._page_cache)))
@@ -2154,10 +2163,10 @@ class Db:
 
     def search_text_switch_types(self, text: str, channel: int | None, types,
                                  limit: int, offset: int = 0, uname: str | None = None,
-                                 exact: bool = False):
+                                 exact: bool = False, uid: int | None = None):
         """切换类型（弹幕/礼物/舰长/SC）时：先查「所有类型」的整批缓存再本地过滤，
         这样同一 q 下切类型是秒出的（不用再全扫一遍）。"""
-        key_all = (text, channel or 0, ("<ALL>",), uname or "", bool(exact))
+        key_all = (text, channel or 0, ("<ALL>",), uname or "", bool(exact), int(uid or 0))
         now = time.time()
         try:
             epoch = int(os.path.getmtime(self.index_path))
@@ -2170,7 +2179,7 @@ class Db:
             batch = hit[1]
         else:
             batch = self.search_text(text, channel, self._PAGE_BATCH * 2, ["all"], 0,
-                                     uname, exact)
+                                     uname, exact, uid=uid)
             with self._pc_lock:
                 if len(self._page_cache) >= 8:
                     self._page_cache.pop(next(iter(self._page_cache)))
@@ -8124,9 +8133,11 @@ class Handler(BaseHTTPRequestHandler):
             q = g("q").strip()
             ch = resolve_channel_uid(g("channel"))
             uname = g("uname").strip() or None
-            # 三个条件（弹幕内容 q / 主播 channel / 发言人 uname）只要有一个非空就查：
+            _uids = g("uid").strip()
+            uid = int(_uids) if _uids.isdigit() and int(_uids) > 0 else None
+            # 四个条件（弹幕内容 q / 主播 channel / 发言人 uname 或 uid）只要有一个非空就查：
             # 以前要求 q 必填，用户想「只看某主播/某发言人的弹幕」还得先打个字。
-            if not (q or ch or uname):
+            if not (q or ch or uname or uid):
                 return self.send_json({"q": "", "channels": [], "sessions": [], "danmaku": [],
                                        "hits": 0, "index": DB.has_index})
             # 指定主播时，主播卡片和场次列表也只留这个人的——否则页面上半截还是
@@ -8138,7 +8149,7 @@ class Handler(BaseHTTPRequestHandler):
                    "hits": 0, "index": DB.has_index}
             # 单字 LIKE 要把 5,174 万条全扫一遍（实测 7~14 s），没别的条件就明确提示，
             # 别静默返回 0 条让人以为「搜索坏了 / 指定主播没生效」。
-            if len(q) < 2 and not (ch or uname):
+            if len(q) < 2 and not (ch or uname or uid):
                 out["note"] = "单字搜索太慢（全库要扫 5,000 多万条），请至少输入 2 个字，或加上「指定主播 / 发言人」缩小范围。"
                 return self.send_json(out)
             if not DB.has_index:
@@ -8160,12 +8171,12 @@ class Handler(BaseHTTPRequestHandler):
                     if want_count:
                         out["danmaku"], hits, capped = DB.search_text(
                             q, ch, lim, tsel, 0, uname, exact,
-                            with_total=True, count_cap=1000)
+                            with_total=True, count_cap=1000, uid=uid)
                     else:
                         # 首屏也走「整批缓存」：一次扫出最多 1000 条，首屏 50 + 后续
                         # 「加载更多」都从内存切片（全扫只做一次，翻页不用再等）。
                         out["danmaku"] = DB.search_text_cached_page(
-                            q, ch, tsel, 0, lim, uname, exact)
+                            q, ch, tsel, 0, lim, uname, exact, uid=uid)
                         hits, capped = 0, False
                     out["idxCount"] = len(out["danmaku"])   # 索引里这批的条数（翻页 offset 用它）
                     out["hits"] = hits
@@ -8195,13 +8206,15 @@ class Handler(BaseHTTPRequestHandler):
             q = g("q").strip()
             _ch = resolve_channel_uid(g("channel"))
             _un = g("uname").strip() or None
-            if not (q or _ch or _un):
+            _u = g("uid").strip()
+            _uid = int(_u) if _u.isdigit() and int(_u) > 0 else None
+            if not (q or _ch or _un or _uid):
                 return self.send_json({"hits": 0, "capped": False})
             try:
                 hits, capped = DB.count_hits_capped(
                     q, _ch,
                     [x for x in g("types").split(",") if x.strip()],
-                    _un, g("exact") == "1", cap=1000)
+                    _un, g("exact") == "1", cap=1000, uid=_uid)
             except Exception as e:
                 return self.send_json({"hits": 0, "capped": False, "error": str(e)[:120]})
             return self.send_json({"hits": hits, "capped": capped})
@@ -8214,14 +8227,16 @@ class Handler(BaseHTTPRequestHandler):
             # 翻页必须带上和第一页一样的过滤条件，否则「加载更多」会翻出一堆别的直播间
             ch = resolve_channel_uid(g("channel"))
             uname = g("uname").strip() or None
+            _u = g("uid").strip()
+            uid = int(_u) if _u.isdigit() and int(_u) > 0 else None
             exact = g("exact") == "1"
             items, total = [], 0
             # 单字也放行——翻页场景手上已经有过滤条件（主播 / 发言人），成本可控
-            if (q or ch or uname) and DB.has_index:
+            if (q or ch or uname or uid) and DB.has_index:
                 try:
                     # 翻页不再数总数：页面首屏已经单独问过条数了，这里再数一遍
                     # 就是白扫 5,000 万行（实测多 5 秒）。
-                    items = DB.search_text_cached_page(q, ch, tsel, offset, limit, uname, exact)
+                    items = DB.search_text_cached_page(q, ch, tsel, offset, limit, uname, exact, uid=uid)
                     total = 0
                 except Exception as e:
                     return self.send_json({"items": [], "total": 0, "error": str(e)[:80]})

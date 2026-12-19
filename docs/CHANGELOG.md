@@ -4,6 +4,8 @@
 > 一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)；Bug 修复与踩坑复盘见 [BUGFIX_LOG.md](./BUGFIX_LOG.md)。
 > 文档中的「CHANGELOG 0.7.x」都指向这里的编号。
 
+- 2026-12-20 追加：**发言人框支持填 UID**——输入纯数字时按发言人 uid 精确查（`e.uid = ?`，新增 `uid` 查询参数，贯穿 `/api/search`、`/api/search_count`、`/api/search_danmaku`、`_search_where`/`count_hits_capped`/`search_text`/`search_text_cached_page`），不再拿数字去 `uname ILIKE` 模糊匹配名字；搜索结果页会显示「发言人 uid xxx」标签并可移除。实测 uid-only 查询有结果（例如 uid 3546618687130238 9 条、2132180406 4 条）。之前「只填 uid 搜不到」正是因为 uid 被当名字模糊匹配。
+
 ## 2026-12-20 查询页合并：弹幕内容/主播/发言人任一非空即可查 + 搜索提速
 
 - 合并（`web/app.js` 的 `pageQuery`）：「用户信息查询」+「弹幕内容查询」合并为一张「查询」卡片：

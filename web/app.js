@@ -1769,6 +1769,7 @@ async function pageSearch(q, types, opts){
     const p = new URLSearchParams({q: qv || '', types: ((tv ?? tsel.join(',')) || '0')});
     if(OPTS.channel) p.set('channel', OPTS.channel);
     if(OPTS.uname) p.set('uname', OPTS.uname);
+    if(OPTS.uid) p.set('uid', OPTS.uid);
     if(OPTS.exact) p.set('exact', '1');
     return p;
   };
@@ -1815,6 +1816,7 @@ async function pageSearch(q, types, opts){
   const filters = [];
   if(OPTS.channel) filters.push(['直播间 uid ' + OPTS.channel, 'channel']);
   if(OPTS.uname) filters.push(['发言人 ' + OPTS.uname, 'uname']);
+  if(OPTS.uid) filters.push(['发言人 uid ' + OPTS.uid, 'uid']);
   if(OPTS.exact) filters.push(['精确匹配', 'exact']);
   if(filters.length){
     const frow = el('div','mt-1.5 flex flex-wrap items-center gap-1.5');
@@ -1825,6 +1827,7 @@ async function pageSearch(q, types, opts){
         const p3 = new URLSearchParams({q: q || '', types: tsel.join(',')});
         if(key !== 'channel' && OPTS.channel) p3.set('channel', OPTS.channel);
         if(key !== 'uname' && OPTS.uname) p3.set('uname', OPTS.uname);
+        if(key !== 'uid' && OPTS.uid) p3.set('uid', OPTS.uid);
         if(key !== 'exact' && OPTS.exact) p3.set('exact', '1');
         location.hash = '#/search?' + p3.toString();
       };
@@ -2026,7 +2029,7 @@ async function pageQuery(){
   const mkInp = ph => el('input','h-9 w-full rounded-lg border border-border/70 bg-background/70 px-3 text-sm outline-none placeholder:text-muted-foreground', '');
   const qInp = mkInp(); qInp.placeholder = '弹幕内容（空格分隔多个词，-开头为排除词，可留空）';
   const exInp = mkInp(); exInp.placeholder = '附加排除词（空格分隔，可选）';
-  const unInp = mkInp(); unInp.placeholder = '发言人（留空为全站）';
+  const unInp = mkInp(); unInp.placeholder = '发言人（名字或 UID，留空为全站）';
   const exRow = el('label','mt-2 flex items-center gap-2 text-xs text-muted-foreground');
   const exChk = el('input', ''); exChk.type = 'checkbox';
   exRow.append(exChk, el('span', null, '精确匹配（整条完全一致；默认为模糊包含）'));
@@ -2107,12 +2110,14 @@ async function pageQuery(){
     const chRaw = chInp.value.trim();
     // 指定主播：从候选中选过 → 用选中的 uid；否则输入框里手输的（纯数字 uid / 房间号）
     const chVal = chPick || (/^\d+$/.test(chRaw) ? chRaw : '');
+    // 发言人框填纯数字 → 当发言人 uid 精确查（e.uid=?），不再拿数字去模糊匹配名字
+    const unIsUid = /^\d+$/.test(un);
     if(!q && !chVal && !un){ qInp.focus(); return; }
     const ex = exInp.value.trim().split(/[\s,，]+/).filter(Boolean).map(w => '-' + w).join(' ');
     const p2 = new URLSearchParams();
     p2.set('q', (q + (ex && q ? ' ' + ex : (ex ? ex : ''))).trim());
     if(chVal) p2.set('channel', chVal);
-    if(un) p2.set('uname', un);
+    if(un){ if(unIsUid) p2.set('uid', un); else p2.set('uname', un); }
     if(exChk.checked) p2.set('exact', '1');
     location.hash = '#/search?' + p2.toString();
   };
@@ -7050,7 +7055,7 @@ async function route(){
     else if((m = path.match(/^\/live\/([^/]+)$/))) await pageLive(m[1]);
     else if((m = path.match(/^\/user(?:\/(\d+))?$/))) await pageUser(m[1] || '');
     else if(path === '/search') await pageSearch(qs.get('q') || '', qs.get('types') || '0',
-        { channel: qs.get('channel') || '', uname: qs.get('uname') || '', exact: qs.get('exact') === '1' });
+        { channel: qs.get('channel') || '', uname: qs.get('uname') || '', uid: qs.get('uid') || '', exact: qs.get('exact') === '1' });
     else if(path === '/query'){ document.title = '查询 · BiliLiveDanmakuRec'; await pageQuery(); }
     else if(path === '/blind'){ document.title = '盲盒盈亏 · BiliLiveDanmakuRec'; await pageBlind(); }
     else if(path === '/settings'){ document.title = '参数设置 · BiliLiveDanmakuRec'; await pageSettings(); }
