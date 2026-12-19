@@ -1801,7 +1801,6 @@ async function pageSearch(q, types, opts){
     if(OPTS.uname) p.set('uname', OPTS.uname);
     if(OPTS.uid) p.set('uid', OPTS.uid);
     if(OPTS.exact) p.set('exact', '1');
-    if(OPTS.order === 'asc') p.set('order', 'asc');
     return p;
   };
   const submit = ()=>{ location.hash = '#/search?' + mkParams(inp.value.trim()).toString(); };
@@ -1964,19 +1963,14 @@ async function pageSearch(q, types, opts){
       scopeName + ' · ' + (d.hits ? fmtN(d.hits) + (d.hitsCapped ? '+' : '') : '…') + ' 条命中');
     body.appendChild(scopeEl);
 
-    // 工具条：时间排序 + 同场次合并开关
+    // 时间排序：只影响“同一场次内”的先后 —— 不重新查询、不动分页（用户反馈：
+    // 原先前端把 order 发给后端重新排序，切换一下要重新全扫 10s+，还不如自己翻页）。
+    // 场次之间的先后由后端排序（按时间最新在前）决定；这里只在本地翻转每个组内的行。
+    let innerOrder = 'desc';
     const sbar = el('div','uact-tools');
-    const mkSortBtn = ()=> {
-      const b = el('button', null, (OPTS.order === 'asc' ? '时间：最早在前' : '时间：最新在前'));
-      b.title = '切换事件的时间顺序（重新查询）';
-      b.onclick = ()=>{
-        const p = mkParams(q, tsel.join(','));
-        if(OPTS.order === 'asc') p.delete('order'); else p.set('order', 'asc');
-        location.hash = '#/search?' + p.toString();
-      };
-      return b;
-    };
-    sbar.appendChild(mkSortBtn());
+    const bSort = el('button', null, innerOrder === 'asc' ? '场次内时间：最早在前' : '场次内时间：最新在前');
+    bSort.title = '只调整同一场次内弹幕的先后顺序；不重新搜索、不影响场次次序';
+    sbar.appendChild(bSort);
     const mWrap = el('label','uact-seg');
     const mChk = el('input',''); mChk.type = 'checkbox'; mChk.checked = true;
     mWrap.append(mChk, el('span', null, '同场次弹幕合并'));
@@ -1993,6 +1987,8 @@ async function pageSearch(q, types, opts){
       clear(list);
       const items = rows.slice();
       if(!mChk.checked){
+        // 不合并时：整体按时间排序（组内顺序就用 innerOrder）
+        items.sort((a,b)=> innerOrder === 'asc' ? a.ts - b.ts : b.ts - a.ts);
         items.forEach(r=> list.appendChild(dmRow(r)));
         return;
       }
@@ -2003,8 +1999,10 @@ async function pageSearch(q, types, opts){
         if(!groups.has(k)) groups.set(k, []);
         groups.get(k).push(r);
       });
+      // 场次之间保持后端返回的先后（最新场次在前）；场次内按 innerOrder 排
       const frag = document.createDocumentFragment();
       groups.forEach((grp)=>{
+        grp.sort((a,b)=> innerOrder === 'asc' ? a.ts - b.ts : b.ts - a.ts);
         const first = grp[0];
         const card = el('div','uact-group');
         const hd = el('div','uact-head');
@@ -2027,7 +2025,7 @@ async function pageSearch(q, types, opts){
       list.appendChild(frag);
     };
 
-    // 翻页：每页 pageSizeAll 条；首次数据来自 /api/search 首屏（limit 50），翻页走 /api/search_danmaku
+    // 翻页：每页 PAGE_SIZE 条；数据来自 /api/search_danmaku 的整批缓存（首次翻页会扫一次，之后秒出）
     const PAGE_SIZE = 100;
     let all = [];
     d.danmaku.forEach(r=>{
@@ -2038,25 +2036,26 @@ async function pageSearch(q, types, opts){
     });
     drawGrouped(all);
     mChk.onchange = ()=> drawGrouped(all);
+    bSort.onclick = ()=>{
+      innerOrder = innerOrder === 'asc' ? 'desc' : 'asc';
+      bSort.textContent = innerOrder === 'asc' ? '场次内时间：最早在前' : '场次内时间：最新在前';
+      drawGrouped(all);
+    };
 
     let curPage = 0;                    // 0 = 首屏页
     let totalHits = d.hits || 0;        // 0 = 还没数
     let cappedFlag = !!d.hitsCapped;
-    const pages = ()=> Math.max(1, Math.ceil((totalHits || all.length) / PAGE_SIZE));
     const pager = el('div','uact-pager');
     body.appendChild(pager);
 
     const goPage = async (pg)=>{
       pg = Math.max(0, pg);
-      // 第 0 页：首屏数据（/api/search limit 50）之外还要翻页的话，同样走 search_danmaku 的分批缓存
       try{
         const pq = mkParams(q);
-        if(OPTS.order === 'asc') pq.set('order','asc');
         pq.set('offset', pg * PAGE_SIZE);
         pq.set('limit', PAGE_SIZE);
         const nd = await api('/api/search_danmaku?' + pq.toString());
         const rows = (nd.items || []).slice();
-        // 去重（跨页同一条）
         const uniq = [];
         const s2 = new Set();
         rows.forEach(r=>{ const k = fp(r); if(s2.has(k)) return; s2.add(k); uniq.push(r); });
@@ -2064,7 +2063,6 @@ async function pageSearch(q, types, opts){
         seen.clear(); uniq.forEach(r=> seen.add(fp(r)));
         curPage = pg;
         drawGrouped(all);
-        // 从第 1 页开始按页分页：上一页/下一页 重新请求
         renderSearchPager();
       }catch(e){
         list.appendChild(emptyBox('读取失败：' + e.message));
@@ -3633,8 +3631,12 @@ function renderUserToolbar(d){
     });
     return wrap;
   };
-  tools.appendChild(mkSeg('时间', [['desc','最新在前'],['asc','最早在前']], ust.order, v=>{
-    ust.order = v; ust.page = 0; loadActivity(0);
+  tools.appendChild(mkSeg('场次内时间', [['desc','最新在前'],['asc','最早在前']], ust.order, v=>{
+    // 只影响同一场次内的先后：本地重排，不重新查询（重查一次要全扫 15~20 秒）
+    if(ust.order === v){ return; }
+    ust.order = v;
+    renderUserToolbar(d);
+    drawUserList();
   }));
   const mergeWrap = el('label','uact-seg');
   const mchk = el('input',''); mchk.type = 'checkbox'; mchk.checked = !!ust.mergeSessions;
@@ -3669,7 +3671,6 @@ async function loadActivity(page){
   p.set('offset', pg * ust.pageSize);
   p.set('limit', ust.pageSize);
   if(ust.types.length) p.set('types', ust.types.join(','));
-  if(ust.order === 'asc') p.set('order', 'asc');
   try{
     const d = await api(`/api/user/${ust.uid}?${p.toString()}`);
     ust.items = d.items || [];
@@ -3700,14 +3701,17 @@ function drawUserList(){
     list.appendChild(emptyBox('这个人还没有任何互动记录'));
     return;
   }
-  // 后端已按 order 排序（asc 最早在前 / desc 最新在前），这里保持返回顺序
-  const rows = items;
+  const asc = ust.order === 'asc';
+  const byTs = (a, b)=> asc ? (a.ts - b.ts) : (b.ts - a.ts);
   if(!ust.mergeSessions){
+    // 不合并：整页直接按时间排（同样只影响当前页，不重新请求）
+    const rows = items.slice().sort(byTs);
     const frag = document.createDocumentFragment();
     rows.forEach(r=> frag.appendChild(actRow(r, false)));
     list.appendChild(frag);
     return;
   }
+  const rows = items;
   // 分组：同一场（live_key）放一起
   const groups = new Map();
   rows.forEach(r=>{
@@ -3717,6 +3721,7 @@ function drawUserList(){
   });
   const frag = document.createDocumentFragment();
   groups.forEach((grp)=>{
+    grp.sort(byTs);              // 场次内按选择的先后排；场次之间的次序不动
     const first = grp[0];
     const card = el('div','uact-group');
     const hd = el('div','uact-head');
@@ -7286,7 +7291,7 @@ async function route(){
     else if((m = path.match(/^\/live\/([^/]+)$/))) await pageLive(m[1]);
     else if((m = path.match(/^\/user(?:\/(\d+))?$/))) await pageUser(m[1] || '');
     else if(path === '/search') await pageSearch(qs.get('q') || '', qs.get('types') || '0',
-        { channel: qs.get('channel') || '', uname: qs.get('uname') || '', uid: qs.get('uid') || '', exact: qs.get('exact') === '1', order: qs.get('order') === 'asc' ? 'asc' : '' });
+        { channel: qs.get('channel') || '', uname: qs.get('uname') || '', uid: qs.get('uid') || '', exact: qs.get('exact') === '1' });
     else if(path === '/query'){ document.title = '查询 · BiliLiveDanmakuRec'; await pageQuery(); }
     else if(path === '/blind'){ document.title = '盲盒盈亏 · BiliLiveDanmakuRec'; await pageBlind(); }
     else if(path === '/settings'){ document.title = '参数设置 · BiliLiveDanmakuRec'; await pageSettings(); }

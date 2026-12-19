@@ -12,6 +12,12 @@
   - 后端 `/api/search`、`/api/search_danmaku` 支持 `order=asc|desc`（`search_text`/`search_text_cached_page` 的 SQL `ORDER BY e.ts ASC|DESC` 与缓存键含 order）。
   - 场次页（`#/live`）也加了 `order` 排序与页码翻页（`/api/live` 显式按 ts 排序）——上一轮已做。
 
+- 2026-12-20 再补（用户反馈「时间最新在前/最早在前 只影响同一场次内的排序就好，切换一下半天还不如翻页」）：
+  - 用户页 `#/user/<uid>` 的时间切换改为**前端本地重排**：只翻转每个场次分组内的行顺序，场次之间的先后保持不动；不再带着 `order=asc` 重新请求 `/api/user`（一次全扫 15~20 秒），切换即时完成。
+  - 查询结果页 `#/search` 同理：`场次内时间：最新在前 / 最早在前` 只影响每个分组内弹幕的先后，不发请求、不动分页；同场次合并关闭时按时间整页本地排序。
+  - `loadActivity` 不再发 `order` 参数；`pageSearch` 的 `mkParams`/路由不再带 `order`（后端始终按最新在前返回、分页稳定；场次顺序不变）。
+  - （保留）后端 `/api/user`、`/api/search`、`/api/search_danmaku`、`/api/live` 的 `order=asc|desc` 参数仍在，供其它调用方使用。
+
 ## 2026-12-20 事件显示优化 + 互动记录增强（同场合并/正倒序/翻页/导出）
 
 - 事件显示（用户页 `#/user/<uid>`、`actRow`）改成新样式：
