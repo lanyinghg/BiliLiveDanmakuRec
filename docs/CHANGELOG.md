@@ -27,6 +27,14 @@
   - 原因：我手写的 `.uact-group` / `.uact-card` 用了 `background: color-mix(in oklab, var(--card) 55%, transparent)`（半透明白叠在浅灰页面底上发灰）；而站点其它卡片走 Tailwind 类，`theme.css` 有 `[class*="bg-card"] { background-color: var(--card) }` 统一覆写为纯白（深色主题为 `#1a1f2b`）。
   - 修复：`.uact-group`、`.uact-head`、`.uact-card` 背景统一改为 `var(--card)`（浅色=白、深色=深蓝灰），与其它卡片一致。
 
+- 2026-12-20 修（用户报「下播了页面还标在播」，先检查后修）：`#/rec/1921719032_1797757686` 反复启停循环
+  - 根因：批量在播状态接口被 -412 限流时，名单来源（`gs` 等）的在播缓存沿用旧结论 `live=1`，每轮把已下播房间放进 `want`；`room_init` 复核（`_recheck_rooms`）判 `live_status=0` 写进 `room_probe` 后当轮剔除；但 `want` 项来自列表缓存**没有 `live_key` 字段**，`_probe_dead(v, want[rid].get("live_key") or "", now)` 走 `now - ts <= 60` 的 60 秒窗口 → 60 秒后「已下播」结论失效，又被旧缓存开回来 → 停→开→停（实测 `controller.log` 里 1921719032 与 1774689965 两个房间都在循环；页面一半时间显示 `status=recording`）。
+  - 修复（`recorder/controller.py`）：
+    1. `_probe_dead()` 增加可选参数 `room_id`、`server_start`：`live_key` 为空时用 `f"{room_id}_{server_start}"` 与 probe 里绑在 `live_key` 上的 `"<room>_<开播秒>"` 比对，同一场的「已下播」结论不再依赖 60 秒窗口；
+    2. `want` 构建后（剔除 dead 前）把 `rec` 回带的 `live_key` 补进 `want` 项（不覆盖已有值；desired 快照写出的字段白名单不含它，不影响快照格式）；
+    3. `want` 剔除循环处传入 `room_id=rid, server_start=to_ts(want[rid].get("server_start"))`。
+  - 验证：单测 `_probe_dead` 各分支（同 live_key / 缺 live_key 用 room+start / 房间不符 / start 不符 / live=1 不判死）；用真实数据模拟：1921719032 旧调用 `False`（60 秒窗已过）→ 新调用 `True`；1774689965 同 `True`。改动只落文件，**未重启 controller/worker**（等录制列表空了再重启才生效）。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

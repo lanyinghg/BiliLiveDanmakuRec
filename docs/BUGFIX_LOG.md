@@ -7,6 +7,7 @@
 
 | 现象 | 原因 | 处理 |
 |---|---|---|
+| 下播了页面还标在播（`#/rec/...` 的场次反复 recording/closed 切换） | 批量在播接口 -412 期间名单来源缓存沿用 live=1，want 项来自列表缓存没有 `live_key` → `_probe_dead` 退回 60 秒窗口，room_init 判下播的结论 60 秒后失效 → 停→开→停循环 | 已修（1.0.2）：`_probe_dead` 加 `room_id/server_start` 兜底（缺 live_key 时拼 `"<room>_<server_start>"` 比对）；want 构建时补 rec 的 live_key；未重启进程，重启后生效 |
 | 历史弹幕一次只有约 10 条（web 版 gethistory）、字段少 | 旧 web 版接口本身限 10 条左右；app 版 gethistory 一次 50 条且带表情映射/徽章/精确时间 | 已改（1.0.1，2026-12-20）：`bili_api.danmu_history()` 先走 app 版 `xlive/app-room/v1/dM/gethistory`（≤50 条、`emots`→`emoji_map`、`check_info.ts` 秒级时间），异常/空自动回退旧 web 版；实测带 `access_key` 稳定 50 条（不带约半数 0 条）。注：仍是滚动窗口，无翻页/更早历史；`admin` 段（全是房管 isadmin=1）未合并（`room` 已含房管弹幕） |
 | user 页报 `loadUserBlind is not defined`；查询结果页事件格式没改 | 重写用户页代码块时整段替换把 loadActivity 与 renderUserHead 之间的 `loadUserBlind`（盲盒盈亏）一起删了；查询页弹幕仍用旧 `dmCard`（类型+时间+发言人+主播+标题+内容挤在 top 行），且没接合并/排序/分页 | 已修（1.0.1）：从上一版本恢复 `loadUserBlind`；查询结果页换成新样式（组头主播+标题、行=时间 发言人：内容 / 进入了直播间）、同场次合并开关、最新/最早切换、页码翻页（替代加载更多）；后端 /api/search、/api/search_danmaku 加 order=asc\|desc |
 | 事件显示不好看（类型 时间 发言人 标题 内容挤一行）；用户页只有「加载更多」、无排序/合并/导出 | 用户页 actRow 把类型/时间/主播/标题/内容堆在 top 行；分页只支持追加；后端 user_activity/RECDB 无 order 参数 | 已改（1.0.1）：新行样式（时间 + 发言人：内容 / 进了直播间）；场次分组卡片头；新增同场合并开关、正倒序（后端 order=asc/desc）、页码翻页、导出互动记录（/api/user/<uid>/export） |

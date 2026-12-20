@@ -210,7 +210,8 @@ DISC_ROUND_DEFAULT = 300
 CONTENT_GRACE_SEC = 60
 
 
-def _probe_dead(v, live_key: str, now: float) -> bool:
+def _probe_dead(v, live_key: str, now: float,
+                room_id: int = 0, server_start: int = 0) -> bool:
     """这条 room_init 结论是否说明「这一场已经下播」。
 
     结论是 (时间, live_status, live_key) 三元组，绑定到具体一场：
@@ -218,6 +219,14 @@ def _probe_dead(v, live_key: str, now: float) -> bool:
         收尾→重开→再收尾，归档永远完不成（2026-12-13 Aukiu 那场抖到 23:26）；
       · 换了新场：旧结论立刻作废，不耽误主播重新开播；
       · 老文件只有两项（没 live_key）：退回 60 秒窗口，保守判断。
+
+    2026-12-20 修（「下播了页面还标在播」的启停循环）：
+      名单/关注来源的 want 项来自在播列表缓存，**没有 live_key 字段**（只有
+      server_start）。以前 live_key 为空就退回 60 秒窗口 → 60 秒后「已下播」
+      结论过期、又被 -412 期间沿用的旧 live=1 缓存开回来 → 停→开→停循环，
+      页面一半时间显示录制中。这里补一条：probe 里的 live_key 是
+      "<room_id>_<server_start>" 格式，缺 live_key 时用 want 项的
+      room_id + server_start 拼出同一场次的 key 来比，结论就能一直有效。
     """
     try:
         ts, ls = float(v[0]), int(v[1])
@@ -228,6 +237,8 @@ def _probe_dead(v, live_key: str, now: float) -> bool:
     plk = str(v[2]) if len(v) > 2 else ""
     if plk and live_key:
         return plk == live_key
+    if plk and room_id and server_start:
+        return plk == f"{int(room_id)}_{int(server_start)}"
     return now - ts <= 60
 
 
@@ -2547,6 +2558,13 @@ class Controller:
             st["pref"] = pref
             want[rid] = st
 
+        # 2026-12-20：名单/关注来源的 want 项没有 live_key（来自在播缓存），
+        # 但 rec 里回带了 worker 实际在录的 live_key；补进来，让下播结论绑到场上。
+        for rid, st in want.items():
+            r = rec.get(rid)
+            if r and not st.get("live_key") and r.get("live_key"):
+                st["live_key"] = r.get("live_key")
+
         stopped: dict[str, str] = {}
         # 复核结论兜底：`live_now` 有延迟（刚下播、轮播都还算"在播"），
         # 所以列表里留着的房间不一定真的在播。room_init 说下播的剔掉；
@@ -2556,7 +2574,9 @@ class Controller:
         for rid in [r for r, st in want.items()
                     if (st.get("source") or "") != "watch"]:
             v = self._room_probe.get(int(rid))
-            if v and _probe_dead(v, str(want[rid].get("live_key") or ""), now):
+            if v and _probe_dead(v, str(want[rid].get("live_key") or ""), now,
+                                 room_id=int(rid),
+                                 server_start=to_ts(want[rid].get("server_start"))):
                 stopped[str(rid)] = "已下播（room_init 复核）"
                 want.pop(rid, None)
         # 拉黑兜底：网页「拉黑」写入 discover_black_uids 后，正录着的房间也必须停，
