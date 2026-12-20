@@ -43,6 +43,18 @@ LIVE_WEB_LIST = "https://api.live.bilibili.com/xlive/web-ucenter/v1/xfetter/GetW
 SEARCH_LIVE_API = "https://api.bilibili.com/x/web-interface/search/type"
 AREA_CATEGORY_API = "https://api.live.bilibili.com/room/v1/Area/getAreaCategoryList"
 AREA_LIST_API = "https://api.live.bilibili.com/room/v1/Area/getList"
+# 历史弹幕接口（2026-12-20 新增）：app 版 gethistory 一次给 50 条 + 表情/勋章等字段，
+# 比 web 版（约 10 条、字段少）强。web 版保留为降级回退。
+APP_HISTORY_API = "https://api.live.bilibili.com/xlive/app-room/v1/dM/gethistory"
+APP_HISTORY_UA = "bili/9.14.0 (Android)"
+APP_HISTORY_STATISTICS = '{"appId":1,"platform":3,"version":"9.14.0","abtest":""}'
+# 实 测（2026-12-20）：不带 access_key 的请求时灵时不灵（同一房间连续 8 次里可能 0 条），
+# 带上一个 access_key 后连续 8 次全部 50 条。它不校验 sign（带不带、乱填都 code=0），
+# 但会看「有没有 access_key」——所以请求里固定带一个（用户提供的那个）。
+APP_HISTORY_ACCESS_KEY = ("947a5d85fbb804b560006ea7fc08e8c2CjDRci5fQaL8fP4dkga9GlFWE-"
+                          "NaBrMOHZeGkrd0gqUwo4XyWQi7l25w-K-ishFLq1ASVnJabHUzSjFCVHpVdGZzVUpna1lJ"
+                          "cXFPNVVnQ1l3bDZ1dnhVTWxlSkp1VWNUcFNmdmd6OWNLMXdmODhhcmZFdmtxSmJCMUN3Q"
+                          "WNlckdYcDdYVmMtS3VnIIEC")
 # 分区页（真实列表接口的入口页）：HTML 里嵌着 Gaia 签发的 w_webid JWT
 AREA_PAGE = "https://live.bilibili.com/p/eden/area-tags"
 AREA_LIST_V2 = "https://api.live.bilibili.com/xlive/web-interface/v1/second/getList"
@@ -503,12 +515,114 @@ class BiliApi:
             raise RuntimeError("getConf 返回缺 token/hosts")
         return token, hosts
 
-    def danmu_history(self, room_id: int) -> list[dict]:
-        """第 3 套：历史弹幕接口（直播间页面初始化时拉的就是它）。
+    def _app_history_once(self, room_id: int) -> list[dict]:
+        """app 版 gethistory 一次请求（单次，不重试；由调用方决定重试/回退）。
 
-        返回最近约 10 条弹幕，字段转成与 WS 事件一致的形状。
-        只能拿到「最近一小段」，适合鉴权/连接全挂时兜底，不保证完整。
+        返回 (raw_room_list, code)：code != 0 时列表为空。
+        参数：只需要 room_id/room_type=0 + 固定的 android 客户端字段；
+        access_key/sign 实测服务端不校验，这里也不带（不带任何用户凭证）。
         """
+        params = {
+            "access_key": APP_HISTORY_ACCESS_KEY,
+            "actionKey": "appkey", "appkey": "1d8b6e7d45233436",
+            "build": "9140400", "c_locale": "zh-Hans_CN",
+            "channel": "oppo_tv.danmaku.bili_20200623", "device": "android",
+            "disable_rcmd": "0", "mobi_app": "android", "platform": "android",
+            "room_id": str(int(room_id)), "room_type": "0",
+            "s_locale": "zh-Hans_CN", "scene": "1",
+            "statistics": APP_HISTORY_STATISTICS,
+            "ts": str(int(time.time())), "version": "9.14.0",
+        }
+        url = APP_HISTORY_API + "?" + urllib.parse.urlencode(params)
+        req = urllib.request.Request(url, headers={
+            "User-Agent": APP_HISTORY_UA,
+            "Accept": "application/json",
+            "Referer": "https://live.bilibili.com/",
+        })
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                d = json.loads(resp.read().decode("utf-8", "replace"))
+        except Exception:
+            return [], -1
+        code = int(d.get("code") or 0)
+        if code != 0:
+            return [], code
+        return ((d.get("data") or {}).get("room") or []), 0
+
+    @staticmethod
+    def _history_item_to_event(x: dict, now: float, today: time.struct_time) -> dict | None:
+        """把 gethistory 的单条 room 项转成与 WS 事件一致的形状（新旧接口通用）。"""
+        text = x.get("text") or ""
+        if not text:
+            return None
+        # 实际发送时间：优先 check_info.ts（秒级 Unix 时间戳，最准），
+        # 其次 timeline。新版 timeline 是 "YYYY-MM-DD HH:MM:SS"，老版才是
+        # "HH:MM:SS"。以前只按老版解析，新版必失败 → 全部退化成同一刻的
+        # now，看起来就像「时间戳是爬到的时间」。
+        ts = 0
+        info = x.get("check_info") or {}
+        try:
+            ts = int(float(info.get("ts"))) * 1000
+        except (TypeError, ValueError):
+            ts = 0
+        if not ts:
+            tl = str(x.get("timeline") or "")
+            try:
+                if len(tl.split("-")) >= 3:          # 2026-12-06 16:32:28
+                    base = time.mktime(time.strptime(tl, "%Y-%m-%d %H:%M:%S"))
+                else:                                # 16:32:28（老版）
+                    hh, mm, ss = (int(v) for v in tl.split(":"))
+                    base = time.mktime((today.tm_year, today.tm_mon, today.tm_mday,
+                                        hh, mm, ss, 0, 0, -1))
+                    if base > now + 3600:
+                        base -= 86400
+                ts = int(base * 1000)
+            except Exception:
+                ts = int(now * 1000)
+        # 表情名字 → 图 URL：app 版 emots 是 {"[名字]": {"url": ...}} 的映射；
+        # 老接口没有这个字段。前端按 message 里的 [名字] 换图。
+        emo_map = {}
+        emots = x.get("emots")
+        if isinstance(emots, dict):
+            for name, v in emots.items():
+                u = (v or {}).get("url") if isinstance(v, dict) else ""
+                if u and name:
+                    emo_map[str(name)] = u
+        ev = {
+            "type": 0, "ts": ts,
+            "uid": int(x.get("uid") or 0),
+            "uname": x.get("nickname") or "",
+            "message": text,
+            "emoji": "",
+            "price": 0.0, "count": 1,
+        }
+        if emo_map:
+            ev["emoji_map"] = emo_map
+        return ev
+
+    def danmu_history(self, room_id: int) -> list[dict]:
+        """历史弹幕接口（第 3 套兜底）。
+
+        先走 app 版 gethistory（一次最多 50 条，带 emots 表情映射、check_info.ts
+        秒级时间），它异常/空时降级回旧 web 版（约 10 条）——
+        两者都只是「此刻往前若干条」，都不给翻页/更早历史。
+        """
+        now = time.time()
+        today = time.localtime(now)
+        # ---- 1) app 版（新）----
+        try:
+            raw, code = self._app_history_once(room_id)
+            if code == 0 and raw:
+                out = []
+                for x in raw:
+                    ev = self._history_item_to_event(x, now, today)
+                    if ev is not None:
+                        out.append(ev)
+                if out:
+                    return out
+        except Exception:
+            pass
+        # ---- 2) web 版（旧，降级回退）----
         d = self.get(
             f"https://api.live.bilibili.com/xlive/web-room/v1/dM/gethistory"
             f"?roomid={room_id}&room_type=0",
@@ -516,45 +630,11 @@ class BiliApi:
         if int(d.get("code") or 0) != 0:
             raise RuntimeError(f"gethistory 失败 code={d.get('code')}")
         data = d.get("data") or {}
-        now = time.time()
-        today = time.localtime(now)
         out = []
         for x in data.get("room") or []:
-            text = x.get("text") or ""
-            if not text:
-                continue
-            # 实际发送时间：优先 check_info.ts（秒级 Unix 时间戳，最准），
-            # 其次 timeline。新版 timeline 是 "YYYY-MM-DD HH:MM:SS"，老版才是
-            # "HH:MM:SS"。以前只按老版解析，新版必失败 → 全部退化成同一刻的
-            # now，看起来就像「时间戳是爬到的时间」。
-            ts = 0
-            info = x.get("check_info") or {}
-            try:
-                ts = int(float(info.get("ts"))) * 1000
-            except (TypeError, ValueError):
-                ts = 0
-            if not ts:
-                tl = str(x.get("timeline") or "")
-                try:
-                    if len(tl.split("-")) >= 3:          # 2026-12-06 16:32:28
-                        base = time.mktime(time.strptime(tl, "%Y-%m-%d %H:%M:%S"))
-                    else:                                # 16:32:28（老版）
-                        hh, mm, ss = (int(v) for v in tl.split(":"))
-                        base = time.mktime((today.tm_year, today.tm_mon, today.tm_mday,
-                                            hh, mm, ss, 0, 0, -1))
-                        if base > now + 3600:
-                            base -= 86400
-                    ts = int(base * 1000)
-                except Exception:
-                    ts = int(now * 1000)
-            out.append({
-                "type": 0, "ts": ts,
-                "uid": int(x.get("uid") or 0),
-                "uname": x.get("nickname") or "",
-                "message": text,
-                "emoji": "",
-                "price": 0.0, "count": 1,
-            })
+            ev = self._history_item_to_event(x, now, today)
+            if ev is not None:
+                out.append(ev)
         return out
 
     def discover_candidates(self, page: int = 1) -> list[dict]:

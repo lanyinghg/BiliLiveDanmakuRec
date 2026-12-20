@@ -41,7 +41,7 @@ HISTORY_PULL_MIN_GAP = 20.0         # 秒：开播/重连补拉的最小间隔�
 HISTORY_KEEPALIVE_INTERVAL = 30.0   # 秒：保底补拉的周期（静默时才拉）
 HISTORY_KEEPALIVE_IDLE = 45.0       # 秒：距上次实时内容事件超过它才算「静默」，触发补历史
 HISTORY_FRESH_MAX_AGE = 300.0       # 秒：历史弹幕里最新一条距今不超过它，才算「历史在出新弹幕」
-                                    #     （安静房间历史接口也返回旧的十条，不能误判成实时坏了）
+                                    #     （安静房间历史接口也返回旧的 50 条，不能误判成实时坏了）
 # 保底线程上报 history（前端 WRONG）的静默门槛，必须**远大于**普通直播间的正常安静间隔。
 # 45s 太短：直播间安静几十秒很常见，一静默就报红、一收到弹幕又自愈 → 前端红卡反复横跳
 # （2026-12-18 实测 126 个房间 10 分钟内反复 realtime↔history，异常数被越记越多）。
@@ -175,7 +175,7 @@ class RoomRecorder:
                 continue
             # 关键：判定「实时坏了但历史还能用」→ 上报 history，前端才能报红 WRONG。
             # 只看历史里最新一条弹幕的时间：距今很近说明直播间正在出新弹幕，
-            # 而我们这边实时静默 → 实时链路异常；若历史十条都是旧的，是真安静房间，不误报。
+            # 而我们这边实时静默 → 实时链路异常；若历史全是旧的，是真安静房间，不误报。
             try:
                 newest_ms = max(int(ev.get("ts") or 0) for ev in items)
             except (ValueError, TypeError):
@@ -448,7 +448,8 @@ class RoomRecorder:
     def _history_mode(self, minutes: int | None = None, reason: str = "") -> None:
         """第 3 套兜底：实时链路不可用时，定时轮询历史弹幕接口。
 
-        只能拿到「最近约 10 条」，不保证完整——但总比断档好。
+        接口一次给「最近约 50 条」（app 版 gethistory；旧 web 版约 10 条作回退），
+        不保证完整——但总比断档好。
         默认 30 分钟后返回，让主循环再试一次实时连接。
         """
         minutes = int(minutes or self.history_retry_minutes)

@@ -27,6 +27,14 @@
   - 原因：我手写的 `.uact-group` / `.uact-card` 用了 `background: color-mix(in oklab, var(--card) 55%, transparent)`（半透明白叠在浅灰页面底上发灰）；而站点其它卡片走 Tailwind 类，`theme.css` 有 `[class*="bg-card"] { background-color: var(--card) }` 统一覆写为纯白（深色主题为 `#1a1f2b`）。
   - 修复：`.uact-group`、`.uact-head`、`.uact-card` 背景统一改为 `var(--card)`（浅色=白、深色=深蓝灰），与其它卡片一致。
 
+## 2026-12-20 历史弹幕改用 app 版 gethistory（50 条 + 表情映射），旧 web 版降级回退
+
+- `recorder/bili_api.py`：
+  - 新增 `APP_HISTORY_API`（`/xlive/app-room/v1/dM/gethistory`）、`APP_HISTORY_ACCESS_KEY`、`_app_history_once()`、`_history_item_to_event()`；`danmu_history()` 改为**先走 app 版**（一次约 50 条、带 `emots` 表情名→图床 URL 映射 `emoji_map`、`check_info.ts` 秒级时间），**异常/空时降级回旧 web 版**（约 10 条），两者解析逻辑共用。
+  - 实测（2026-12-20）：app 版不带 `access_key` 时同一房间连续 8 次会 0 条（时灵时不灵）；带一个 `access_key` 后连续 8 次全部 50 条。它不校验 sign（任意值都 code=0）。因此请求固定带上用户提供的那个 `access_key`（明文写在常量里——属于外部凭证，介意可改走配置）。
+  - 调用点不变（`ws_recorder._emit_opening_history` / `_recent_history` / `_history_mode` 都走 `api.danmu_history`）：开播瞬间补历史、保底定时器、实时失效探测、历史轮询兜底全都受益，无需改 `ws_recorder`。
+- 注意：接口仍是「此刻往前约 50 条」的滚动窗口（热房几分钟被冲掉），没有翻页/更早历史；`admin` 数组（50 条全是管理员 `isadmin=1`）未合并进结果（`room` 里本来就带 `isadmin` 标记）。
+
 ## 2026-12-20 事件显示优化 + 互动记录增强（同场合并/正倒序/翻页/导出）
 
 - 事件显示（用户页 `#/user/<uid>`、`actRow`）改成新样式：
