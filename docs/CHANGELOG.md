@@ -49,6 +49,10 @@
   - 状态保存在模块级 `REC_FILTER.sources`（Set），5 秒定时刷新不改筛选；筛选条随每次 `loadRecorder` 重画（与 `rooms` 数据同步、来源变化自动更新按钮）。
   - 样式：`web/style.css` 加 `.rec-filter/.rec-chip/.rec-chip-dot/.rec-chip-n/.rec-chip-clear`。
 
+- 2026-12-20 修（用户报「网页前端的详细时间太窄被分成两行，所有弹幕都占两行」）：
+  - 原因：录制场次页（`#/rec/<key>`）弹幕行 `mkRecLiveRow` 时间列用 `fmtDT`（完整 `2026/12/20 23:30:53`）且无 `whitespace-nowrap`，在 `flex-wrap` 行里被折成日期/时间两行；归档场次页（`#/live/<id>`）`evRow` 的 `.evrow .tm` 固定 `flex:0 0 78px` 放不下完整时间同样折两行。
+  - 修复：新增 `fmtShort(ms, baseMs)`（与场次开播时间同天只显示 `HH:MM:SS`，跨天 `MM-DD HH:MM:SS`）；`mkRecLiveRow` 与 `evRow` 改用 `fmtShort` + `whitespace-nowrap`（基准取场次 `started_at/server_start` / `st.meta.start_ts`）；`.evrow .tm` 改 `flex:0 0 auto; min-width:78px; white-space:nowrap`（移动端 `min-width:56px`）；`.uact-row .t` 补 `white-space:nowrap` 保险。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

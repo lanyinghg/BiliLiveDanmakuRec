@@ -22,7 +22,7 @@
    屏幕窄的时候只有「内容」列被压缩，金额和删除始终在右边同一行 */
 .evrow{display:flex;gap:10px;align-items:baseline;padding:6px 8px;border-radius:.375rem;font-size:13px}
 .evrow:hover{background:color-mix(in oklab,var(--muted) 60%,transparent)}
-.evrow .tm{flex:0 0 78px;color:var(--muted-foreground);font-size:11px;font-variant-numeric:tabular-nums}
+.evrow .tm{flex:0 0 auto;min-width:78px;white-space:nowrap;color:var(--muted-foreground);font-size:11px;font-variant-numeric:tabular-nums}
 .evrow .tp{flex:0 0 74px;font-size:11px;font-weight:600;white-space:nowrap}
 .evrow .un{flex:0 0 132px;min-width:0;color:var(--info);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer}
 .evrow .un:hover{text-decoration:underline}
@@ -31,7 +31,7 @@
 .evrow.enter{opacity:.55}
 @media (max-width:640px){
   .evrow{gap:6px;font-size:12.5px}
-  .evrow .tm{flex-basis:56px}
+  .evrow .tm{min-width:56px}
   .evrow .tp{flex-basis:52px}
   .evrow .un{flex-basis:88px}
   .evrow .pr{flex-basis:54px}
@@ -116,7 +116,7 @@ img.emj:hover{transform:scale(2.4);transform-origin:left center;
 .uact-row{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:5px 12px;font-size:13px;
   border-bottom:1px solid color-mix(in oklab,var(--border) 35%,transparent)}
 .uact-row:last-child{border-bottom:0}
-.uact-row .t{flex:none;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums}
+.uact-row .t{flex:none;font-size:11px;color:var(--muted-foreground);font-variant-numeric:tabular-nums;white-space:nowrap}
 .uact-row .tp{flex:none;font-size:10px;font-weight:600;line-height:18px}
 .uact-row .who{flex:none;font-weight:500;color:var(--foreground)}
 .uact-row .msg{min-width:0;flex:1 1 auto;word-break:break-word}

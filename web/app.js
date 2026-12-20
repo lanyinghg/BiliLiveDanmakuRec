@@ -85,6 +85,16 @@ const money = v => { v = Number(v || 0); return v >= 10000 ? '¥'+(v/10000).toFi
 const fmtDate = ms => ms ? new Date(ms).toLocaleDateString('zh-CN') : '';
 const fmtTime = ms => ms ? new Date(ms).toLocaleTimeString('zh-CN', {hour12:false}) : '';
 const fmtDT = ms => ms ? `${fmtDate(ms)} ${fmtTime(ms)}` : '';
+/* 紧凑时间：与基准日（默认今天）同天只显示 HH:MM:SS，否则显示月/日 HH:MM:SS。
+   用于弹幕行的时间列——完整日期在那种窄列里会把一行折成两行，空间利用率很差。 */
+function fmtShort(ms, baseMs){
+  if(!ms) return '';
+  const d = new Date(ms), b = baseMs != null ? new Date(baseMs) : new Date();
+  const same = d.getFullYear() === b.getFullYear() && d.getMonth() === b.getMonth() && d.getDate() === b.getDate();
+  const t = fmtTime(ms);
+  if(same) return t;
+  return `${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${t}`;
+}
 function durStr(a, b){
   if(!a || !b) return '';
   let m = Math.round((b-a)/60000);
@@ -1347,6 +1357,7 @@ async function pageLive(id){
     return;
   }
   const s = d.meta;
+  st.meta = {start_ts: s.start_ts || 0};
   clear(app);
   document.title = `${s.title || id} · BiliLiveDanmakuRec`;
 
@@ -1764,7 +1775,7 @@ function evRow(r){
     row.appendChild(el('span','shrink-0 rounded px-1 text-[10px] font-semibold',
       '重复×' + r.dup)).style.color = '#e5484d';
   }
-  row.appendChild(el('span','tm', fmtDT(r.ts)));
+  row.appendChild(el('span','tm', fmtShort(r.ts, (st.meta && st.meta.start_ts) || 0)));
   const tp = el('span','tp', r.typeName || TYPE_NAME[r.type] || '');
   tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
   row.appendChild(tp);
@@ -5489,7 +5500,8 @@ function mkRecLiveRow(x){
   const tp = el('span','shrink-0 text-[10px] font-semibold leading-5', REC_TYPE[x.type] || String(x.type));
   tp.style.color = TYPE_COLOR[x.type] || 'var(--muted-foreground)';
   row.appendChild(tp);
-  row.appendChild(el('span','shrink-0 tabular-nums text-[11px] leading-5 text-muted-foreground', fmtDT(x.ts)));
+  row.appendChild(el('span','shrink-0 whitespace-nowrap tabular-nums text-[11px] leading-5 text-muted-foreground',
+    fmtShort(x.ts, RL_REFS && RL_REFS.meta && RL_REFS.meta.start_ts)));
   const nm = el('span','shrink-0 text-[11px] leading-5 text-info');
   nm.textContent = x.uname || ('uid ' + x.uid);
   nm.style.cursor = x.uid ? 'pointer' : 'default';
@@ -5533,6 +5545,7 @@ function mkRecLiveRow(x){
 function buildRecLiveHead(r, s, st, d, lock){
   clear(r.head);
   r.meta = {};
+  r.meta.start_ts = s.start_ts || s.started_at || (s.server_start ? s.server_start * 1000 : 0) || 0;
   const top = el('div','flex flex-wrap items-baseline gap-2');
   const nameEl = s.uid
     ? a('#/channel/' + s.uid, 'text-base font-semibold text-info hover:underline', s.uname || ('room ' + s.room_id))
