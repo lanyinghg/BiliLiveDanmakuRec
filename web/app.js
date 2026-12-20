@@ -3968,6 +3968,7 @@ function actRow(r, inGroup){
 
 /* ---------- 录制端（recorder） ---------- */
 let REC_TIMER = null, REC_REFS = null, REC_LISTS = {}, REC_WATCH_TICK = 0, DISC_TICK = null;
+let REC_FILTER = {sources: new Set()};   // 「正在录制」按名单/来源筛（可多选；空=全部）
 let REC_LIST_META = {labels:{}, active:[], accounts:[], intervals:{}};
 const REC_VIEW = viewPref('recorder', {cover:false, cols:'single'});
 let REC_LIST_SIG = '', REC_TIMER_LISTS = null;
@@ -4838,9 +4839,33 @@ async function loadRecorder(){
   const rooms = d.rooms || [];
   const rv = REC_VIEW || {cover:false, cols:'single'};
   const rmulti = rv.cols === 'multi';
+  // 来源 key 归一：follow:* 合并成 follow；其余保持（名单名 / fill / discover / watch）
+  const srcKey = x => {
+    const s0 = String((x && x.source) || '');
+    if(s0 === 'follow' || s0.startsWith('follow:')) return 'follow';
+    return s0 || 'follow';
+  };
+  // 来源显示名
+  const srcLabel = k => {
+    if(k === 'watch') return '监控';
+    if(k === 'discover') return '寻播';
+    if(k === 'follow') return '关注';
+    if(k === 'fill') return '补位';
+    return (d.list_labels && d.list_labels[k]) || defaultListLabel(k);
+  };
+  // 可选筛选项：本次在录房间实际出现的来源（按固定顺序：监控 → 名单 → 关注 → 寻播）+ 空的已建名单不显示
+  const srcCount = new Map();
+  rooms.forEach(x=>{ const k = srcKey(x); srcCount.set(k, (srcCount.get(k) || 0) + 1); });
+  // 清理失效的已选（来源已不在本次房间里也保留？不——保留用户选中的，但显示时只列存在项）
+  const filterKeys = Array.from(srcCount.keys()).sort((a, b)=>{
+    const w = k => k === 'watch' ? 0 : (k === 'follow' ? 90 : (k === 'discover' ? 95 : (k === 'fill' ? 80 : 10)));
+    return w(a) - w(b) || String(srcLabel(a)).localeCompare(String(srcLabel(b)), 'zh');
+  });
+  const filterOn = REC_FILTER.sources.size > 0;
+  const shownRooms = filterOn ? rooms.filter(x=> REC_FILTER.sources.has(srcKey(x))) : rooms;
   const head = el('div','mb-2 flex flex-wrap items-center gap-2');
   head.appendChild(el('span','text-xs font-semibold','正在录制'));
-  head.appendChild(el('span','text-[11px] text-muted-foreground', `${rooms.length} 个直播间`));
+  head.appendChild(el('span','text-[11px] text-muted-foreground', `${filterOn ? shownRooms.length + ' / ' + rooms.length : rooms.length} 个直播间`));
   const vw = viewSwitch('recorder', rv, ()=>{ loadRecorder(); });
   vw.classList.add('ml-auto');
   head.appendChild(vw);
@@ -4865,11 +4890,39 @@ async function loadRecorder(){
     legend.appendChild(it);
   });
   r.roomBox.appendChild(legend);
-  if(!rooms.length){
-    r.roomBox.appendChild(emptyBox(on ? '当前没有在播的监控 / 关注主播' : '录制端未运行'));
+  // 按名单/来源筛选（可多选）：胶囊按钮；点一下加入/移除，空 = 全部
+  if(rooms.length && filterKeys.length >= 1){
+    const fbar = el('div','rec-filter mb-2');
+    const fh = el('div','rec-filter-title','按来源筛选（可多选）');
+    fbar.appendChild(fh);
+    filterKeys.forEach(k=>{
+      const n = srcCount.get(k) || 0;
+      const on = REC_FILTER.sources.has(k);
+      const b = el('button', 'rec-chip' + (on ? ' on' : ''));
+      const dot = el('i', 'rec-chip-dot');
+      dot.style.background = sourceHex(k);
+      b.append(dot, document.createTextNode(srcLabel(k)), el('span','rec-chip-n', String(n)));
+      b.title = '只看来自「' + srcLabel(k) + '」的直播间（' + n + ' 个）；再点取消';
+      b.onclick = ()=>{
+        if(REC_FILTER.sources.has(k)) REC_FILTER.sources.delete(k); else REC_FILTER.sources.add(k);
+        loadRecorder();
+      };
+      fbar.appendChild(b);
+    });
+    if(filterOn){
+      const clr = el('button','rec-chip rec-chip-clear','清除筛选');
+      clr.onclick = ()=>{ REC_FILTER.sources.clear(); loadRecorder(); };
+      fbar.appendChild(clr);
+    }
+    r.roomBox.appendChild(fbar);
+  }
+  if(!shownRooms.length){
+    r.roomBox.appendChild(emptyBox(rooms.length
+      ? '没有符合筛选条件的直播间（已选：' + Array.from(REC_FILTER.sources).map(srcLabel).join('、') + '）'
+      : (on ? '当前没有在播的监控 / 关注主播' : '录制端未运行')));
   }else{
     const list = el('div', rmulti ? 'view-grid' : 'flex flex-col gap-1.5');
-    rooms.forEach(x=>{
+    shownRooms.forEach(x=>{
       // 五种链路状态 → 整卡上色（红连不上 / 绿活跃 / 灰排队 / 蓝真安静 / 黄伪安静）
       const fm = feedMeta(x.feed_state);
       const feedBroken = x.feed_state === 'history' || x.feed_state === 'pending';

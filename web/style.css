@@ -90,6 +90,19 @@ img.emj:hover{transform:scale(2.4);transform-origin:left center;
 .view-grid.narrow{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
 @media (max-width:640px){ .view-grid,.view-grid.narrow{grid-template-columns:1fr} }
 
+/* 正在录制 · 按来源/名单筛选（可多选胶囊） */
+.rec-filter{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+.rec-filter-title{font-size:11px;color:var(--muted-foreground);margin-right:2px}
+.rec-chip{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border:1px solid var(--border);
+  border-radius:999px;background:transparent;color:var(--muted-foreground);font-size:11px;line-height:1;cursor:pointer;
+  font-weight:500;white-space:nowrap}
+.rec-chip:hover{background:var(--muted);color:var(--foreground)}
+.rec-chip.on{background:color-mix(in oklab,var(--primary) 16%,transparent);color:var(--foreground);
+  border-color:color-mix(in oklab,var(--primary) 45%,transparent)}
+.rec-chip-dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex:none}
+.rec-chip-n{font-variant-numeric:tabular-nums;font-size:10px;opacity:.75}
+.rec-chip-clear{color:var(--muted-foreground);border-style:dashed}
+
 /* ---------- 用户互动记录（新样式：场次分组头 + 时间/发言人/内容单行） ---------- */
 .uact-group{border:1px solid var(--border);border-radius:.5rem;background:var(--card);overflow:hidden}
 .uact-head{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 12px;font-size:12px;
