@@ -2156,16 +2156,39 @@ class Controller:
         # 冷却表（_seen）并延长冷却：冷却过期后下轮还会再查一次，真开播了能被捞回。
         # 排序已在上面做过（优先词分高的在前），这里按顺序复核，保证高分候选先被验。
         live_checked: dict[int, dict] = {}
+        _cand_map = {int(c.get("room_id") or 0): c for c in (cands or [])}
         probe = getattr(self, "_room_probe", {}) or {}
         now_chk = time.time()
         for _s, rid, c, _h in scored:
             v = probe.get(rid)
             if v is not None and int(v[1]) == 0:
-                # room_probe 只对同一场有效；寻播候选没有 live_key，用 server_start 对不上就按时间窗
-                if now_chk - float(v[0]) <= 1800:
+                # room_probe 的「下播」结论：绑在场次上（live_key = "<room>_<开播秒>"）。
+                # 2026-12-20：以前只认 1800 秒窗口，30 分钟后同一场（候选 live_time 相同）
+                # 的已下播房又被搜索捞回来录一次（1992694920 反复在 11:21/11:56/…/20:36 被选中）。
+                # 现在：候选的 live_time（开播时间戳）能对上 probe 的场次 → 结论一直有效；
+                # 对不上（新场次）或老格式（没有 live_key）→ 才退回 1800 秒窗口。
+                _plk = str(v[2]) if len(v) > 2 else ""
+                _cstart = to_ts(c.get("live_time"))
+                _same_scene = bool(_plk and _cstart and _plk == f"{int(rid)}_{int(_cstart)}")
+                if _same_scene or now_chk - float(v[0]) <= 1800:
                     live_checked[rid] = {"dead": True}
         keep = []
         need = [rid for _s, rid, _c, _h in scored if rid not in live_checked]
+        # 2026-12-20：复核名额只有前 8 个（need[:8]），候选多的时候排在后面的
+        # 历史「已下播」房（probe 里有结论的）会没轮到复核被直接放行 →
+        # 被寻播录几十秒又被状态兜底停掉，冷却 600 秒后又被捞回。
+        # 这类「probe 有结论的候选」排到复核队列前面，保证被重新核验。
+        if need:
+            _pnow = time.time()
+
+            def _has_recent_probe(r):
+                v0 = probe.get(int(r))
+                try:
+                    return (isinstance(v0, (tuple, list)) and len(v0) > 1
+                            and _pnow - float(v0[0] or 0) <= 24 * 3600)
+                except (TypeError, ValueError):
+                    return False
+            need.sort(key=lambda r: 0 if _has_recent_probe(r) else 1)
         if need and not getattr(self, "_cand_probe_paused", 0) > now_chk:
             fails = 0
             t0 = time.time()
@@ -2179,14 +2202,16 @@ class Controller:
                     if alive is None:
                         raise ValueError("room_init/getInfoByRoom 均失败")
                     fails = 0
+                    _cand_lt = to_ts((_cand_map.get(rid) or {}).get("live_time"))
+                    _scene_lk = f"{int(rid)}_{int(_cand_lt or live_start or 0)}" if (_cand_lt or live_start) else ""
                     if not alive:
                         live_checked[rid] = {"dead": True}
                         self._seen[rid] = time.time()
                         self._seen_dirty = True
-                        probe[rid] = (now_chk, 0, "", 0)
+                        probe[rid] = (now_chk, 0, _scene_lk, 0)
                     else:
                         live_checked[rid] = {"dead": False, "live_start": live_start}
-                        probe[rid] = (now_chk, 1, "", int(live_start or 0))
+                        probe[rid] = (now_chk, 1, _scene_lk, int(live_start or 0))
                 except Exception:
                     fails += 1
                     live_checked[rid] = {"dead": False}   # 查不了：保守保留
