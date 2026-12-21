@@ -66,6 +66,8 @@
 
 - 2026-12-22 修（用户报「黑名单表格看不到东西」）：黑名单列表加读取失败提示（显示「读取黑名单失败：…」而不是空列表）、添加行旁加「刷新」按钮；另 `send_file` 对 js/css/html 已设 `no-cache`，若仍看不到需 Ctrl+F5 强刷旧 app.js 缓存。
 
+- 2026-12-22 修（黑名单列表「渲染黑名单失败：appendChild parameter 1 is not of type Node」）：`paint()` 里 `row.appendChild(el('span',...).title = 'uid '+it.uid)` 的写法把赋值表达式的结果（字符串）传给了 `appendChild`；改为先建 span 赋 `title` 再 `appendChild`。已用 DOM shim 验证列表正常渲染出 uid / 昵称 / 主页↗ / 移除 四列。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

@@ -3099,7 +3099,9 @@ async function pageSettings(){
       }else{
         cur.forEach(it=>{
           const row = el('div','flex items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/50');
-          row.appendChild(el('span','w-32 shrink-0 tabular-nums text-muted-foreground', String(it.uid)).title = 'uid ' + it.uid);
+          const uidEl = el('span','w-32 shrink-0 tabular-nums text-muted-foreground', String(it.uid));
+          uidEl.title = 'uid ' + it.uid;
+          row.appendChild(uidEl);
           const nm = it.uname
             ? el('span','min-w-0 flex-1 truncate font-medium', it.uname)
             : el('span','min-w-0 flex-1 truncate text-muted-foreground','（本地无昵称）');
