@@ -3062,6 +3062,93 @@ async function pageSettings(){
     curFields.appendChild(row);
   });
 
+  /* 寻播黑名单列表（discover_black_uids）：每行 uid - 昵称 - 主页链接 - 移除。
+     数据来自 GET /api/blacklist；移除走 POST /api/recorder/blacklist {uid, remove:true}（立即写 config + 通知 worker 放开）。
+     inputs.discover_black_uids 仍是一个隐藏 input（逗号串），保持和「保存修改」的兼容：手动新增也会写入它。 */
+  const mkBlackListRow = (label, tip)=>{
+    const box = el('div','cfg-span min-w-0');
+    box.appendChild(el('div','mb-1.5 flex items-baseline gap-2 flex-wrap'));
+    box.lastChild.append(el('span','text-xs font-medium', label),
+      el('span','text-[11px] text-muted-foreground','uid · 昵称 · 主页链接 · 移除'));
+    const listBox = el('div','mb-2 flex flex-col gap-1 max-h-72 overflow-auto rounded-lg border border-border/60 bg-background/40 p-2');
+    box.appendChild(listBox);
+    const addRow = el('div','flex flex-wrap items-center gap-2');
+    const addInp = el('input','h-8 w-40 rounded-md border border-border/70 bg-background/70 px-2 text-xs outline-none');
+    addInp.placeholder = '输入 UID 手动添加'; addInp.inputMode = 'numeric';
+    const addBtn = el('button','h-8 rounded-lg border border-border/60 px-3 text-xs font-medium text-muted-foreground hover:bg-muted','+ 添加');
+    addBtn.type = 'button';
+    addRow.append(addInp, addBtn);
+    box.appendChild(addRow);
+    box.appendChild(el('div','mt-1.5 text-[11px] leading-relaxed text-muted-foreground', tip));
+    // 隐藏 input 承载逗号串：保存按钮仍会把它提交为 discover_black_uids
+    const hidden = document.createElement('input'); hidden.type = 'hidden';
+    inputs['discover_black_uids'] = hidden;
+    box.appendChild(hidden);
+    let cur = [];        // [{uid, uname, home}]
+    const syncHidden = ()=>{ hidden.value = cur.map(x=>x.uid).join(','); };
+    const paint = ()=>{
+      clear(listBox);
+      if(!cur.length){
+        listBox.appendChild(el('div','py-3 text-center text-xs text-muted-foreground','黑名单为空（没有被拉黑的主播）'));
+      }else{
+        cur.forEach(it=>{
+          const row = el('div','flex items-center gap-2 rounded px-1.5 py-1 text-xs hover:bg-muted/50');
+          row.appendChild(el('span','w-32 shrink-0 tabular-nums text-muted-foreground', String(it.uid)).title = 'uid ' + it.uid);
+          const nm = it.uname
+            ? el('span','min-w-0 flex-1 truncate font-medium', it.uname)
+            : el('span','min-w-0 flex-1 truncate text-muted-foreground','（本地无昵称）');
+          nm.title = it.uname || ('uid ' + it.uid);
+          row.appendChild(nm);
+          if(it.uid){
+            const lnk = a(it.home || ('https://space.bilibili.com/' + it.uid), 'shrink-0 text-info hover:underline', '主页 ↗');
+            lnk.target = '_blank'; lnk.rel = 'noopener';
+            lnk.title = (it.home || ('https://space.bilibili.com/' + it.uid));
+            row.appendChild(lnk);
+          }
+          const rm = el('button','shrink-0 h-6 rounded-md border border-destructive/50 px-2 text-[11px] font-medium text-destructive hover:bg-destructive/10','移除');
+          rm.type = 'button';
+          rm.onclick = async ()=>{
+            rm.disabled = true; rm.textContent = '移除中…';
+            try{
+              const r = await api('/api/recorder/blacklist', {method:'POST',
+                body: JSON.stringify({uid: it.uid, remove: true})});
+              if(r && r.ok){
+                cur = cur.filter(x=>x.uid !== it.uid);
+                syncHidden(); paint();
+              }else{ alert('移除失败：' + ((r && r.error) || '未知错误')); rm.disabled = false; rm.textContent = '移除'; }
+            }catch(e){ alert('移除失败：' + e.message); rm.disabled = false; rm.textContent = '移除'; }
+          };
+          row.appendChild(rm);
+          listBox.appendChild(row);
+        });
+      }
+      syncHidden();
+    };
+    const reload = async ()=>{
+      try{
+        const r = await api('/api/blacklist');
+        cur = (r && r.items) || [];
+      }catch(e){ cur = []; }
+      paint();
+    };
+    addBtn.onclick = async ()=>{
+      const v = addInp.value.trim();
+      if(!/^\d+$/.test(v) || Number(v) <= 0){ addInp.focus(); return; }
+      addBtn.disabled = true; addBtn.textContent = '添加中…';
+      try{
+        const r = await api('/api/recorder/blacklist', {method:'POST', body: JSON.stringify({uid: Number(v)})});
+        if(r && r.ok){ addInp.value = ''; await reload(); }
+        else alert('添加失败：' + ((r && r.error) || '未知错误'));
+      }catch(e){ alert('添加失败：' + e.message); }
+      addBtn.disabled = false; addBtn.textContent = '+ 添加';
+    };
+    addInp.onkeydown = e=>{ if(e.key === 'Enter'){ e.preventDefault(); addBtn.onclick(); } };
+    reload();
+    curFields.appendChild(box);
+    return box;
+  };
+  const renderBlackListRow = mkBlackListRow;
+
   // ---- 规则层（controller 每轮热载）----
   group('规则层（录哪些 / 录多少）',
     '由 controller 进程决定，保存后下一轮自动生效，WS 连接完全不受影响。',
@@ -3348,7 +3435,10 @@ async function pageSettings(){
     ['discover_idle_timeout',   '闲置断开（秒）',      '寻播房连续这么久没有任何互动就主动断开腾名额；默认 600（10 分钟），填 0 关闭。只作用于寻播房，关注主播不踢'],
     ['discover_cooldown',       '冷却时间（秒）',      '被断开/让位的寻播房在这段时间内即使又被寻播到也不重录，防抖动；默认 600（10 分钟），填 0 关闭'],
   ];
-  dFields.forEach(([key, label, tip])=>renderCfgRow(key, label, tip));
+  dFields.forEach(([key, label, tip])=>{
+    if(key === 'discover_black_uids'){ renderBlackListRow(label, tip); return; }
+    renderCfgRow(key, label, tip);
+  });
 
   // ---- 四类寻播来源（各自独立调度 + 独立词表）----
   const SRC_GROUPS = [

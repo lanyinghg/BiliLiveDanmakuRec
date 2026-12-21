@@ -8494,6 +8494,36 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/watch":
             return self.api_watch_get()
 
+        if path == "/api/blacklist":
+            # 寻播黑名单列表（设置页「黑名单主播」列表用）：uid + 本地已知昵称
+            try:
+                bl = sorted(_black_read())
+            except Exception:
+                bl = []
+            names = {}
+            try:
+                names = _local_name_map(bl) or {}
+            except Exception:
+                names = {}
+            # 主库没有的再从录制库 sessions 补一次
+            miss = [u for u in bl if not str(names.get(u) or "").strip()]
+            if miss and os.path.exists(REC_DB):
+                try:
+                    con = sqlite3.connect(f"file:{REC_DB}?mode=ro", uri=True, timeout=5)
+                    qs = ",".join("?" for _ in miss)
+                    for uid, uname in con.execute(
+                            f"SELECT uid, uname FROM sessions WHERE uid IN ({qs}) "
+                            f"AND COALESCE(uname,'')<>'' ORDER BY server_start DESC", miss):
+                        u = int(uid)
+                        if u not in names and str(uname or "").strip():
+                            names[u] = str(uname).strip()
+                    con.close()
+                except Exception:
+                    pass
+            items = [{"uid": int(u), "uname": names.get(int(u)) or "",
+                      "home": f"https://space.bilibili.com/{int(u)}"} for u in bl]
+            return self.send_json({"ok": True, "count": len(items), "items": items})
+
         if path == "/api/lists":
             # 名单一次给全（24h 监控 / 优先录制 / 补位 / 名单1~3），录制页 10 秒刷一次
             try:
