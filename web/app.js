@@ -3087,9 +3087,11 @@ async function pageSettings(){
     inputs['discover_black_uids'] = hidden;
     box.appendChild(hidden);
     let cur = [];        // [{uid, uname, home}]
+    let loadErr = '';
     const syncHidden = ()=>{ hidden.value = cur.map(x=>x.uid).join(','); };
     const paint = ()=>{
       clear(listBox);
+      try{
       if(loadErr){
         listBox.appendChild(el('div','py-3 text-center text-xs text-destructive','读取黑名单失败：' + loadErr));
       }else if(!cur.length){
@@ -3126,9 +3128,12 @@ async function pageSettings(){
           listBox.appendChild(row);
         });
       }
+      }catch(err){
+        clear(listBox);
+        listBox.appendChild(el('div','py-3 text-center text-xs text-destructive','渲染黑名单失败：' + (err && err.message || err)));
+      }
       syncHidden();
     };
-    let loadErr = '';
     const reload = async ()=>{
       try{
         const r = await api('/api/blacklist');
@@ -3149,6 +3154,7 @@ async function pageSettings(){
       addBtn.disabled = false; addBtn.textContent = '+ 添加';
     };
     addInp.onkeydown = e=>{ if(e.key === 'Enter'){ e.preventDefault(); addBtn.onclick(); } };
+    listBox.appendChild(el('div','py-3 text-center text-xs text-muted-foreground','加载中…'));
     reload();
     curFields.appendChild(box);
     return box;
