@@ -64,6 +64,8 @@
   - 前端 `pageSettings`：`discover_black_uids` 不再用文本框，改 `renderBlackListRow()` 渲染列表（`.cfg-span` 卡片）：每行 **uid · 昵称 · 主页链接(新窗口) · 移除**；顶部「输入 UID 手动添加」；列表数据来自 `/api/blacklist`，移除/添加都走既有 `POST /api/recorder/blacklist`（写 config + 通知 worker 即时生效）；隐藏 input 仍同步逗号串，兼容「保存修改」。
   - 实测：`/api/blacklist` 返回 163 个 uid，其中 42 个带本地昵称（其余显示「（本地无昵称）」+ 主页链接可查）；webapp 已单独重启加载新路由，录制端（worker/controller）未动。
 
+- 2026-12-22 修（用户报「黑名单表格看不到东西」）：黑名单列表加读取失败提示（显示「读取黑名单失败：…」而不是空列表）、添加行旁加「刷新」按钮；另 `send_file` 对 js/css/html 已设 `no-cache`，若仍看不到需 Ctrl+F5 强刷旧 app.js 缓存。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

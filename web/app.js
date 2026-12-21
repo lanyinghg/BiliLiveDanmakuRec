@@ -3077,7 +3077,9 @@ async function pageSettings(){
     addInp.placeholder = '输入 UID 手动添加'; addInp.inputMode = 'numeric';
     const addBtn = el('button','h-8 rounded-lg border border-border/60 px-3 text-xs font-medium text-muted-foreground hover:bg-muted','+ 添加');
     addBtn.type = 'button';
-    addRow.append(addInp, addBtn);
+    const refBtn = el('button','h-8 rounded-lg border border-border/60 px-3 text-xs font-medium text-muted-foreground hover:bg-muted','刷新');
+    refBtn.type = 'button'; refBtn.onclick = ()=> reload();
+    addRow.append(addInp, addBtn, refBtn);
     box.appendChild(addRow);
     box.appendChild(el('div','mt-1.5 text-[11px] leading-relaxed text-muted-foreground', tip));
     // 隐藏 input 承载逗号串：保存按钮仍会把它提交为 discover_black_uids
@@ -3088,7 +3090,9 @@ async function pageSettings(){
     const syncHidden = ()=>{ hidden.value = cur.map(x=>x.uid).join(','); };
     const paint = ()=>{
       clear(listBox);
-      if(!cur.length){
+      if(loadErr){
+        listBox.appendChild(el('div','py-3 text-center text-xs text-destructive','读取黑名单失败：' + loadErr));
+      }else if(!cur.length){
         listBox.appendChild(el('div','py-3 text-center text-xs text-muted-foreground','黑名单为空（没有被拉黑的主播）'));
       }else{
         cur.forEach(it=>{
@@ -3124,11 +3128,13 @@ async function pageSettings(){
       }
       syncHidden();
     };
+    let loadErr = '';
     const reload = async ()=>{
       try{
         const r = await api('/api/blacklist');
         cur = (r && r.items) || [];
-      }catch(e){ cur = []; }
+        loadErr = '';
+      }catch(e){ cur = []; loadErr = e.message || String(e); }
       paint();
     };
     addBtn.onclick = async ()=>{
