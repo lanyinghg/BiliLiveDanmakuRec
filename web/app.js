@@ -5377,7 +5377,8 @@ async function pageRecLive(key){
   app.appendChild(list);
 
   // built: 头部是否建过（之后只改数字）；rows: 列表里现有的弹幕 key（最新在前）
-  const refs = {head, list, key, busy:false, built:false, rows:[], items:[], blindSlot:null, meta:{}};
+  const refs = {head, list, key, busy:false, built:false, rows:[], items:[], blindSlot:null, meta:{},
+                olderCap: 500, loadingOlder: false, totalSeen: 0};   // 加载更早：已请求到的最旧序号(cap) / 正在加载
   RL_REFS = refs;
   Object.assign(RL_VIEW, {newN:0, total:0, chip:null});
 
@@ -5467,10 +5468,16 @@ async function loadRecLive(){
       r.rows = fresh.map(rlKeyOf).concat(r.rows);
       // 尾部裁剪：剪掉的在视口下方，不影响位置；但贴到底部时会被 scrollTop 夹住，
       // 所以锁着时放宽上限，回顶部后再收紧到 500
-      const cap = lock ? 3000 : 500;
-      while(r.rows.length > cap && r.list.lastChild){
-        r.rows.pop();
-        r.list.removeChild(r.list.lastChild);
+      const oc = r.olderCap || 500;
+      // 默认（没点过「加载更早」）依然按 500/3000 裁剪；点过之后不裁——裁掉的旧行再点加载会漏掉一段
+      if(oc <= 500){
+        const cap = lock ? 3000 : 500;
+        while(r.rows.length > cap){
+          const rowsNow = r.list.querySelectorAll('[data-k]');
+          if(!rowsNow.length) break;
+          r.rows.pop();
+          r.list.removeChild(rowsNow[rowsNow.length - 1]);   // 只删弹幕行，别碰底部「加载更早」按钮
+        }
       }
     }
   }
@@ -5483,9 +5490,69 @@ async function loadRecLive(){
   const total = Number(d.total || 0);
   if(RL_VIEW.total && total > RL_VIEW.total) RL_VIEW.newN += total - RL_VIEW.total;
   RL_VIEW.total = total;
+  r.totalSeen = total;
   if(!lock) RL_VIEW.newN = 0;         // 在顶部就是自动跟随，不需要"新弹幕"角标
   rlPaintChip();
+  rlRenderOlder(r);
   r.busy = false;
+}
+
+/* 列表最底部的「加载更早」：默认只拉最新 500 条（最多），更早的按 offset 再拉。
+   后端 /api/recorder/live/<key>?offset=&limit= 返回按 ts DESC（最新在前）；
+   已加载 r.rows.length 条 → 再要 offset=r.rows.length 的下一批旧弹幕，追加到列表末尾。
+   注意 offset 必须用「已加载条数」而不是 rows.length 可能因裁剪变少 —— 所以用 r.olderCap 记录累计。 */
+function rlRenderOlder(r){
+  if(!r || !r.list) return;
+  let bar = r.list.querySelector('.rl-older');
+  if(!bar){
+    bar = el('div','rl-older mt-2 flex justify-center py-1');
+    r.list.appendChild(bar);
+  }
+  clear(bar);
+  const total = r.totalSeen || 0;
+  const loaded = r.rows.length;
+  const hasMore = total > r.olderCap;      // 还有比已加载更早的
+  if(!hasMore){ bar.style.display = 'none'; return; }
+  bar.style.display = '';
+  const btn = el('button','h-8 rounded-lg border border-border/60 bg-card/40 px-3 text-xs text-muted-foreground hover:bg-muted');
+  btn.textContent = r.loadingOlder ? '加载中…' : `加载更早（已显示 ${fmtN(loaded)} / 共 ${fmtN(total)} 条）`;
+  btn.disabled = !!r.loadingOlder;
+  btn.onclick = ()=> rlLoadOlder(r);
+  bar.appendChild(btn);
+}
+
+async function rlLoadOlder(r){
+  if(!r || r.loadingOlder) return;
+  r.loadingOlder = true;
+  rlRenderOlder(r);
+  const off = r.olderCap || 500;
+  const LIM = 500;
+  try{
+    const d = await api('/api/recorder/live/' + encodeURIComponent(r.key) + '?offset=' + off + '&limit=' + LIM);
+    const older = Array.isArray(d.items) ? d.items : [];
+    const have = new Set(r.rows);
+    const frag = document.createDocumentFragment();
+    const add = [];
+    for(const x of older){
+      const k = rlKeyOf(x);
+      if(have.has(k)) continue;
+      have.add(k); add.push(k);
+      frag.appendChild(mkRecLiveRow(x));
+    }
+    if(add.length){
+      // 追加到列表底部（但要在「加载更早」按钮之前）
+      const bar = r.list.querySelector('.rl-older');
+      if(bar) r.list.insertBefore(frag, bar); else r.list.appendChild(frag);
+      r.rows = r.rows.concat(add);
+    }
+    r.olderCap = off + older.length;       // 以接口实际返回条数推进
+    if(!older.length) r.olderCap = Math.max(r.olderCap, d.total || 0);
+    r.totalSeen = Number(d.total || r.totalSeen || 0);
+  }catch(e){
+    // 失败就保持原样，按钮恢复可点
+  }
+  r.loadingOlder = false;
+  rlRenderOlder(r);
 }
 
 /* 一行的身份：刷新时靠它判断这条渲染过没有 */

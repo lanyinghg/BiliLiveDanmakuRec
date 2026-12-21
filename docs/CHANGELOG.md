@@ -53,6 +53,12 @@
   - 原因：录制场次页（`#/rec/<key>`）弹幕行 `mkRecLiveRow` 时间列用 `fmtDT`（完整 `2026/12/20 23:30:53`）且无 `whitespace-nowrap`，在 `flex-wrap` 行里被折成日期/时间两行；归档场次页（`#/live/<id>`）`evRow` 的 `.evrow .tm` 固定 `flex:0 0 78px` 放不下完整时间同样折两行。
   - 修复：新增 `fmtShort(ms, baseMs)`（与场次开播时间同天只显示 `HH:MM:SS`，跨天 `MM-DD HH:MM:SS`）；`mkRecLiveRow` 与 `evRow` 改用 `fmtShort` + `whitespace-nowrap`（基准取场次 `started_at/server_start` / `st.meta.start_ts`）；`.evrow .tm` 改 `flex:0 0 auto; min-width:78px; white-space:nowrap`（移动端 `min-width:56px`）；`.uact-row .t` 补 `white-space:nowrap` 保险。
 
+- 2026-12-21 小功能（用户：「看场次实时弹幕看不到更久的」）：录制场次页 `#/rec/<key>` 底部新增「加载更早」按钮
+  - 背景：`loadRecLive()` 每轮只拉 `/api/recorder/live/<key>?limit=500`（最新 500 条），没有向后翻更早弹幕的入口；开播时历史补拉的 50 条（`ts` 早于 `started_at`）落在 500 条之后，所以看不到「刚开播前几分钟」的历史弹幕。
+  - 实现：`pageRecLive` 的 `refs` 增加 `olderCap/loadingOlder/totalSeen`；列表底部渲染 `.rl-older` 按钮「加载更早（已显示 N / 共 M 条）」；点击 `rlLoadOlder` 调 `/api/recorder/live/<key>?offset=<olderCap>&limit=500`，把返回的更早弹幕追加到列表底部（在「加载更早」按钮之前）；`olderCap` 按接口实际返回条数推进、加载完隐藏按钮。
+  - 4 秒定时刷新仍只拉最新 500 条增量插顶部；默认未点「加载更早」维持 500/3000 的尾部裁剪（裁剪只删 `[data-k]` 弹幕行，不碰底部按钮），点过加载更早后不再裁尾部（免得再点加载漏段）。
+  - 实测：`offset=0&limit=500` 返回最新 500；`offset=500&limit=500` 返回其余 277 条（最早到 01:52:55 的历史补拉弹幕）。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：
