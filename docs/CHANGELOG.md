@@ -110,6 +110,13 @@
 
 - 2026-12-22 红包类型补充：`rp_type=4` = 亲密度红包（用户确认）。`recorder/proto.py` 名称映射 `{0:礼物红包, 3:电池红包, 4:亲密度红包}`（NEW 与 START 两处）、`web/app.js` `RP_TYPE_NAME` 加 4。后端仍保存原始 rp_type 数值。需重启录制端生效。
 
+- 2026-12-22 红包统计改「最近 10 分钟」+ 提速 + 用户页红包窗口（用户要求）：
+  - **索引**：`events(type, ts)` 新增 `idx_ev_type_ts`（store.py SCHEMA + 老库迁移，在线建索引 ~34s 已完成）→ `WHERE type=14 AND ts>=?` 从全表扫 ~2.5s 降到 **~0.1s**。
+  - `GET /api/redpacket` 加 `recent` 参数（秒，默认 **600 = 10 分钟**；`recent=0` = 不限时间但会退化为全表扫）；返回 `recent/since_ms`。
+  - 前端统计页：时间范围切换（10 分钟内/1 小时/24 小时/全部，默认 10 分钟），总览标题带窗口（总次数（近10分钟））。
+  - 用户页（#/user/<uid>）新增「红包」窗口（与盲盒并列）：`GET /api/user/<uid>/redpacket` → summary{count,amount,sessions,people,by_type[]} + 最近发红包的场次；走 `idx_ev_uid(uid, ts)`，实测 6~30ms。前端 `loadUserRedpacket()`。
+  - 实测：`/api/redpacket` 0.12s（近10分钟 count=1）、`/api/user/22366346/redpacket` 0.03s（2 次 ¥4.0 礼物红包 1 场）。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

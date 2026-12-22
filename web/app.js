@@ -2843,9 +2843,9 @@ async function pageRedpacket(){
   app.appendChild(el('h1','mb-1 text-base font-semibold','红包统计'));
   app.appendChild(el('div','mb-4 text-xs leading-relaxed text-muted-foreground',
     '统计录制库里的红包事件（type=14）：每次发送的红包类型、价值、份数（人数）、发送人、时间与参与条件。'
-    + '单位：¥（金瓜子/1000）。仅统计录制端 events 表（已归档场次如已清理则不包含）。'));
+    + '单位：¥（金瓜子/1000）。默认只统计最近 10 分钟内发的红包（走 type+ts 索引，毫秒级）；可切换时间范围。仅统计录制端 events 表。'));
 
-  const rp = { uid:'', live:'', tab:'users', top:50 };
+  const rp = { uid:'', live:'', tab:'users', top:50, recent:600 };   // recent：只统计最近 N 秒（默认 600 = 10 分钟）
   // 筛选栏
   const bar = el('div','mb-3 flex flex-wrap items-center gap-2');
   const uidInp = el('input','h-8 w-40 rounded-lg border border-border/70 bg-background/70 px-2.5 text-xs outline-none');
@@ -2855,7 +2855,25 @@ async function pageRedpacket(){
   const qBtn = el('button','h-8 rounded-lg border border-border/60 px-3 text-xs font-semibold hover:bg-muted','查询');
   qBtn.onclick = ()=>{ rp.uid = uidInp.value.trim(); rp.live = liveInp.value.trim(); load(); };
   [uidInp, liveInp].forEach(x=> x.onkeydown = e=>{ if(e.key === 'Enter') qBtn.onclick(); });
-  bar.append(uidInp, liveInp, qBtn);
+  // 时间窗口：只统计最近 N 秒内发的红包（走索引，毫秒级）；「全部」= recent 0（慢）
+  const RANGES = [[600,'10 分钟内'],[3600,'1 小时内'],[86400,'24 小时内'],[0,'全部']];
+  const rangeWrap = el('div','flex items-center gap-0.5 rounded-lg border border-border/60 bg-background/50 p-0.5');
+  const paintRange = ()=>{
+    [...rangeWrap.children].forEach(b=>{
+      const on = Number(b.dataset.sec) === rp.recent;
+      b.style.background = on ? 'var(--primary)' : '';
+      b.style.color = on ? 'var(--primary-foreground)' : '';
+      b.className = 'h-6.5 rounded-md px-2.5 text-xs font-medium' + (on ? '' : ' text-muted-foreground');
+    });
+  };
+  RANGES.forEach(([sec, label])=>{
+    const b = el('button','h-6.5 rounded-md px-2.5 text-xs font-medium', label);
+    b.dataset.sec = String(sec);
+    b.onclick = ()=>{ rp.recent = sec; paintRange(); load(); };
+    rangeWrap.appendChild(b);
+  });
+  bar.append(rangeWrap, uidInp, liveInp, qBtn);
+  paintRange();
   app.appendChild(bar);
 
   const summary = el('div','mb-3 rounded-xl border border-border/60 bg-card/40 p-4');
@@ -2943,12 +2961,14 @@ async function pageRedpacket(){
       if(rp.uid) p.set('uid', rp.uid);
       if(rp.live) p.set('live', rp.live);
       p.set('top', String(rp.top));
+      p.set('recent', String(rp.recent));
       const d = await api('/api/redpacket?' + p.toString());
       if(d.error){ clear(cols); cols.appendChild(emptyBox('读取失败：' + d.error)); data = null; renderLists(); return; }
       data = d;
       const s = d.summary || {};
       clear(cols);
-      cols.appendChild(statBlock('总次数', fmtN(s.count || 0)));
+      const rlabel = {600:'近10分钟', 3600:'近1小时', 86400:'近24小时', 0:'全部'}[rp.recent] || ('近'+rp.recent+'秒');
+      cols.appendChild(statBlock('总次数（' + rlabel + '）', fmtN(s.count || 0)));
       cols.appendChild(statBlock('总金额', money(s.amount || 0), true));
       cols.appendChild(statBlock('发送人数', fmtN(s.senders || 0)));
       cols.appendChild(statBlock('涉及场次', fmtN(s.sessions || 0)));
@@ -3862,6 +3882,11 @@ async function pageUser(uid){
   blindBox.style.display = 'none';
   app.appendChild(blindBox);
   loadUserBlind(String(uid), blindBox);
+  // 这个人的红包（单独异步加载，不拖慢互动列表）
+  const redpacketBox = el('div','mb-3 rounded-xl border border-border/60 bg-card/40 p-4');
+  redpacketBox.style.display = 'none';
+  app.appendChild(redpacketBox);
+  loadUserRedpacket(String(uid), redpacketBox);
   // 互动次数前十的主播条形榜（loadActivity 首屏时随统计一起刷新）
   const topBox = el('div','mb-3 rounded-xl border border-border/60 bg-card/40 p-4');
   topBox.style.display = 'none';
@@ -4072,6 +4097,64 @@ function renderPager(){
   pg.appendChild(el('span', null, `第 ${fmtN(cur)} / ${fmtN(pages)} 页 · 共 ${fmtN(total)} 条`));
   pg.appendChild(btn('下一页 ›', cur >= pages, ()=> loadActivity(cur)));
   pg.appendChild(btn('末页 »', cur >= pages, ()=> loadActivity(pages - 1)));
+}
+
+/* ---------- 查人页里的红包统计（用户发过的红包） ---------- */
+async function loadUserRedpacket(uid, box){
+  const bm = v => '¥' + Number(v || 0).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  const tn = (t, name)=> name || (RP_TYPE_NAME[t] ? RP_TYPE_NAME[t] : ('红包(' + t + ')'));
+  let d = null;
+  try{ d = await api('/api/user/' + uid + '/redpacket'); }catch(e){ return; }
+  if(!d || d.error || !d.summary) return;
+  const s = d.summary;
+  clear(box);
+  box.style.display = '';
+  const hd = el('div','mb-2.5 flex flex-wrap items-baseline gap-2');
+  hd.appendChild(el('span','text-sm font-semibold','红包'));
+  hd.appendChild(el('span','text-[11px] text-muted-foreground','这个人发过的红包（录制库）'));
+  hd.appendChild(a('#/redpacket','ml-auto text-[11px] text-info hover:underline','全部红包 →'));
+  box.appendChild(hd);
+  if(!s.count){
+    box.appendChild(el('div','py-3 text-center text-xs text-muted-foreground','这个人在已录制的场次里没有发过红包'));
+    return;
+  }
+  const cols = el('div','flex flex-wrap items-center gap-3 tabular-nums sm:gap-5');
+  cols.appendChild(statBlock('发送次数', fmtN(s.count || 0)));
+  cols.appendChild(statBlock('总金额', bm(s.amount || 0), true));
+  cols.appendChild(statBlock('涉及场次', fmtN(s.sessions || 0)));
+  cols.appendChild(statBlock('累计人数', fmtN(s.people || 0)));
+  box.appendChild(cols);
+  const types = s.by_type || [];
+  if(types.length){
+    const gb = el('div','mt-3 border-t border-border/40 pt-3');
+    gb.appendChild(el('div','mb-1.5 text-[11px] text-muted-foreground','按类型'));
+    const wrap = el('div','flex flex-wrap gap-1.5');
+    types.forEach(t=>{
+      const chip = el('div','flex items-center gap-1.5 rounded-lg border border-border/60 bg-background/40 px-2 py-1 text-[11px]');
+      chip.appendChild(el('span','', tn(Number(t.type), t.name)));
+      chip.appendChild(el('span','text-muted-foreground', fmtN(t.count || 0) + ' 次'));
+      chip.appendChild(el('span','font-medium text-amber-600 dark:text-amber-400', bm(t.amount || 0)));
+      if(t.people) chip.title = '共 ' + t.people + ' 份（人数）';
+      wrap.appendChild(chip);
+    });
+    gb.appendChild(wrap);
+    box.appendChild(gb);
+  }
+  const rows = d.sessions || [];
+  if(rows.length){
+    const sb = el('div','mt-3 border-t border-border/40 pt-3');
+    sb.appendChild(el('div','mb-1.5 text-[11px] text-muted-foreground','最近发红包的场次'));
+    rows.slice(0, 8).forEach(r=>{
+      const row = el('div','flex items-center gap-2 rounded-lg px-1 py-1 text-[11px] hover:bg-muted/40');
+      const nm = el('span','min-w-0 flex-1 truncate', (r.uname || '(未知主播)') + (r.title ? ' · ' + r.title : ''));
+      nm.title = r.title || '';
+      row.appendChild(nm);
+      row.appendChild(el('span','shrink-0 text-muted-foreground', fmtN(r.count || 0) + ' 次'));
+      row.appendChild(el('span','shrink-0 font-medium text-amber-600 dark:text-amber-400', bm(r.amount || 0)));
+      sb.appendChild(row);
+    });
+    box.appendChild(sb);
+  }
 }
 
 /* ---------- 查人页里的盲盒盈亏 ---------- */

@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS events(
 );
 CREATE INDEX IF NOT EXISTS idx_ev_live ON events(live_key, ts);
 CREATE INDEX IF NOT EXISTS idx_ev_uid ON events(uid, ts);
+-- 类型+时间：红包(type=14)等按时间窗口查询走这个索引，毫秒级；没有它 type 无索引要全表扫 ~2.5s
+CREATE INDEX IF NOT EXISTS idx_ev_type_ts ON events(type, ts);
 
 -- 礼物明细（含盲盒标记）：算主播流水 + 盲盒盈亏
 --   gift_value_coin  礼物价值（金瓜子）→ 主播分成口径
@@ -90,6 +92,11 @@ class Store:
         # 老库补列（附加信息 JSON）：红包事件存类型/人数/条件等结构化字段（2026-12-22）
         if "extra" not in cols:
             self.con.execute("ALTER TABLE events ADD COLUMN extra TEXT")
+        # 老库补索引（type,ts）：2026-12-22 红包统计用；首次建要扫 800 万行 ~30s，已有则瞬时
+        try:
+            self.con.execute("CREATE INDEX IF NOT EXISTS idx_ev_type_ts ON events(type, ts)")
+        except Exception:
+            pass
         # 老库补列（场次来源：关注/寻播）
         cols = {r[1] for r in self.con.execute("PRAGMA table_info(sessions)")}
         if "source" not in cols:

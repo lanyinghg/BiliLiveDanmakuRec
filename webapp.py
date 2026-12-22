@@ -7690,13 +7690,18 @@ class Handler(BaseHTTPRequestHandler):
             con.close()
 
     def redpacket_stats(self, uid: str = "", live: str = "", source: str = "",
-                        top: int = 50) -> dict:
+                        top: int = 50, recent: int = 600) -> dict:
         """红包统计（读录制库 events 里 type=14 的行）：每人/每场 发送的每种红包的 次数/金额。
 
-        注意：events 表 ~800 万行且 type 无索引，任何带 `type=14` 的查询都要整表扫（约 4 秒）。
-        所以这里只扫 **一次**（SELECT 全部 type=14 行），聚合全在 Python 里做，
-        别写成多条聚合 SQL（6 条查询 = 6 次全表扫 ≈ 25 秒，实测会超时）。
+        速度：走 `idx_ev_type_ts(type, ts)` 索引；默认只统计最近 recent 秒（600 = 10 分钟）
+        —— 「十分钟内发的红包」，WHERE type=14 AND ts>=? 走索引，实测毫秒级。
+        recent=0 表示不限时间（最近全部，会退化为全表扫，慢）。
+        聚合仍只扫一次后 Python 聚合（别写成多条聚合 SQL）。
         """
+        try:
+            recent = int(recent)
+        except (TypeError, ValueError):
+            recent = 600
         if not os.path.exists(REC_DB):
             return {"error": "录制库不存在"}
         try:
@@ -7717,6 +7722,11 @@ class Handler(BaseHTTPRequestHandler):
                     args.append(int(uid))
                 except (TypeError, ValueError):
                     pass
+            since_ms = 0
+            if recent and recent > 0:
+                since_ms = int((time.time() - recent) * 1000)
+                cond.append("ts>=?")
+                args.append(since_ms)
             where = " AND ".join(cond)
             sel = "SELECT live_key, ts, uid, uname, price" + (", extra" if has_extra else "")
             rows = con.execute(f"{sel} FROM events WHERE {where}", args).fetchall()
@@ -7781,6 +7791,7 @@ class Handler(BaseHTTPRequestHandler):
                             "sessions": len(sessions_set), "senders": len(senders_set),
                             "people": total_ppl},
                 "has_extra": has_extra,
+                "recent": recent, "since_ms": since_ms,
                 "by_type": [{"type": t, "name": type_names.get(t, ""), "count": v["count"],
                              "amount": round(v["amount"], 2),
                              "people": v["people"]} for t, v in
@@ -7857,6 +7868,73 @@ class Handler(BaseHTTPRequestHandler):
                               "count": r["c"],
                               "gift_value": coin(r["gv"]), "paid_value": coin(r["pv"]),
                               "profit": round(coin(r["gv"]) - coin(r["pv"]), 2)} for r in sess],
+            }
+        except Exception as e:
+            return {"error": str(e)[:200]}
+        finally:
+            con.close()
+
+    def user_redpacket(self, uid: int, top: int = 12) -> dict:
+        """单个用户发过的红包统计（读录制库 events type=14；走 idx_ev_uid(uid, ts) 快）。"""
+        if not os.path.exists(REC_DB):
+            return {"error": "录制库不存在"}
+        try:
+            con = sqlite3.connect(f"file:{REC_DB}?mode=ro", uri=True, timeout=10)
+        except Exception as e:
+            return {"error": str(e)}
+        try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(events)")}
+            has_extra = "extra" in cols
+            sel = "SELECT live_key, ts, price" + (", extra" if has_extra else "")
+            rows = con.execute(f"{sel} FROM events WHERE type=14 AND uid=?", (int(uid),)).fetchall()
+            if not rows:
+                return {"uid": int(uid), "summary": {"count": 0, "amount": 0.0, "sessions": 0,
+                                                     "people": 0, "by_type": []}}
+            # 场次 → 主播名/标题
+            smeta = {}
+            try:
+                for lk, un, tt in con.execute("SELECT live_key, uname, title FROM sessions").fetchall():
+                    smeta[lk] = (un or "", tt or "")
+            except Exception:
+                pass
+            total_c = 0; total_amt = 0.0; total_ppl = 0
+            by_type = {}; sess = {}
+            for lk, ts, price, extra in (rows if has_extra else [r + ("",) for r in rows]):
+                ex = {}
+                if extra:
+                    try:
+                        ex = json.loads(extra) or {}
+                    except Exception:
+                        ex = {}
+                rt = int(ex.get("rp_type", -1)) if ex.get("rp_type") is not None else -1
+                nm = str(ex.get("rp_type_name") or "")
+                ppl = int(ex.get("rp_num") or 0)
+                amt = float(price or 0)
+                total_c += 1; total_amt += amt; total_ppl += ppl
+                b = by_type.setdefault(rt, {"type": rt, "name": nm, "count": 0, "amount": 0.0, "people": 0})
+                if nm and not b["name"]:
+                    b["name"] = nm
+                b["count"] += 1; b["amount"] += amt; b["people"] += ppl
+                ss = sess.setdefault(lk, {"live_key": lk, "count": 0, "amount": 0.0, "people": 0, "ts": 0, "by_type": {}})
+                ss["count"] += 1; ss["amount"] += amt; ss["people"] += ppl
+                ss["ts"] = max(ss["ts"], int(ts or 0))
+                sb = ss["by_type"].setdefault(str(rt), {"count": 0, "amount": 0.0})
+                sb["count"] += 1; sb["amount"] += amt
+            sess_out = sorted(sess.values(), key=lambda x: -x["ts"])[:int(top)]
+            for x in sess_out:
+                x["amount"] = round(x["amount"], 2)
+                for k in x["by_type"]:
+                    x["by_type"][k]["amount"] = round(x["by_type"][k]["amount"], 2)
+                nm, ttl = smeta.get(x["live_key"], ("", ""))
+                x["uname"] = nm; x["title"] = ttl
+            return {
+                "uid": int(uid),
+                "summary": {"count": total_c, "amount": round(total_amt, 2),
+                            "sessions": len(sess), "people": total_ppl,
+                            "by_type": [{"type": t, "name": v["name"], "count": v["count"],
+                                         "amount": round(v["amount"], 2), "people": v["people"]}
+                                        for t, v in sorted(by_type.items(), key=lambda kv: -kv[1]["count"])]},
+                "sessions": sess_out,
             }
         except Exception as e:
             return {"error": str(e)[:200]}
@@ -8350,6 +8428,9 @@ class Handler(BaseHTTPRequestHandler):
                 "paid": [{"uid": u, "uname": names.get(u, ""), "value": round(v, 2)}
                          for u, v in top_pay]})
 
+        m = re.match(r"^/api/user/(\d+)/redpacket$", path)
+        if m:
+            return self.send_json(self.user_redpacket(int(m.group(1))))
         m = re.match(r"^/api/user/(\d+)/blind$", path)
         if m:
             return self.send_json(self.user_blind(int(m.group(1))))
@@ -8695,8 +8776,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/redpacket":
             # 红包统计（录制库 events type=14：每人/每场 各类型红包的 次数/金额）
             g = lambda k: (qs.get(k) or [""])[0]
+            # recent：只统计最近 N 秒的红包（默认 600 = 10 分钟）；recent=0 = 不限时间
+            _rec = g("recent") or "600"
+            try:
+                _rec_i = int(_rec)
+            except (TypeError, ValueError):
+                _rec_i = 600
             return self.send_json(self.redpacket_stats(
-                g("uid"), g("live"), g("source"), min(int(g("top") or 50), 500)))
+                g("uid"), g("live"), g("source"), min(int(g("top") or 50), 500), _rec_i))
 
         m = re.match(r"^/api/recorder/live/([A-Za-z0-9_\-]+)$", path)
         if m:
