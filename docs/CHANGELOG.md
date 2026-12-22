@@ -75,6 +75,14 @@
     - 已识别 cmd 默认不逐条打印（`--all` 才打）；系统类未知 cmd（STOP_LIVE_ROOM_LIST 等）静默，**其他未识别 cmd（★重点，红包在这里）打印 cmd 名 + payload**；所有未识别原始 JSON 追加写入 `bili_ws_probe_<room>.jsonl`，结束打印 cmd 计数统计。
     - 实测：在播房间 18 秒收到 60 帧（DANMU_MSG/INTERACT_WORD_V2 等），未识别 13 种系统类。用法：发红包前启动它 → 发红包 → 看输出里有没有新的 ★未识别 cmd。
 
+- 2026-12-22 新事件：发送红包（type=14，`POPULARITY_RED_POCKET_NEW` / `POPULARITY_RED_POCKET_V2_NEW`）
+  - 抓包（`bili_ws_probe.py`，room 5763466）：发红包时 WS 推 4 条——`..._NEW` 与 `..._V2_NEW`（同一事件两个版本，同一秒）、`..._START` / `..._V2_START`（红包开始广播，无 uid 语义）。字段：`uid, uname, gift_name(红包/电池红包/礼物红包), price(元), price_gold(金瓜子, V2 有), num, rp_type(0=礼物红包,3=电池红包), start_time, lot_id, wait_num...`。
+  - `recorder/proto.py::normalize()` 新增映射：`POPULARITY_RED_POCKET_NEW` / `_V2_NEW` → `type=14 红包`，`uname`、`message`（`rp_type` 0=礼物红包 / 3=电池红包，缺省用 `gift_name`）、`price = price_gold/1000`（V2）或 `price`（V1 元）、`count=num`。v1/v2 归一后内容一致 → `store.add_events` 秒级指纹自动去重（实测 4 条 → 存 2 条：电池红包、礼物红包各 1 条）。`..._START` 不归事件。
+  - 各类型名映射加 `14: 红包`：`archive_recorder.py`、`build_index.py`、`import_recorder.py`、`import_xml.py`、`query.py`、`lib/event.py`、`webapp.py`（`TYPE_NAMES`+`TYPE_COLORS` 新增 `#ff5c8a`）、`web/app.js`（`TYPE_NAME`、`TYPE_COLOR`、`REC_TYPE`）。
+  - 前端：搜索页类型切换加「红包」tab（`types=14`）；用户页「只看」类型 chips 加 红包；导出 CSV 的价格列包含 type 14。
+  - 统计口径：红包不计入「消费/收入」（`type IN (1,2,3)` 未动——红包是发给观众的红包，不是打赏给主播）。
+  - 生效：webapp 已单独重启（新 TYPE_NAMES/导出/筛选生效）；**录制端（worker/controller）未重启**，`proto.py` 的实时解析要等用户拍板后重启才生效（之前的会话已存红包事件不会补）。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

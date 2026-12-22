@@ -37,7 +37,7 @@ BACKUP = DATA
 STATE_DB = os.path.join(BACKUP, "state.db")
 REC_CONFIG = os.path.join(REC_DIR, "config.json")
 
-TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场"}
+TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场", 14: "红包"}
 TITLE_FALLBACK = "录制场次"
 
 EVENT_COLS_SQL = {"ts": "BIGINT", "type": "SMALLINT", "uid": "BIGINT", "uname": "VARCHAR",

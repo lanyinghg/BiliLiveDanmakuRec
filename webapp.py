@@ -62,12 +62,13 @@ _SRC_ORDER = ("extra", "msgpack", "json", "parquet")
 
 TYPE_NAMES = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进入直播间", 5: "表情",
               6: "分享", 7: "暂停", 8: "继续", 9: "标题变更", 10: "分区变更",
-              11: "录制开始", 12: "录制中断", 13: "结束"}
+              11: "录制开始", 12: "录制中断", 13: "结束", 14: "红包"}
 
 # 原站的事件配色（从站点样式表里取的实际值）
 TYPE_COLORS = {0: "#00a5ef", 1: "#f99c00", 2: "#8d54ff", 3: "#ff2357", 4: "#7c8794",
                5: "#63e2b7", 6: "#00bb7f", 7: "#6b7280", 8: "#6b7280",
-               9: "#fb7299", 10: "#fb7299", 11: "#00bb7f", 12: "#ff2357", 13: "#6b7280"}
+               9: "#fb7299", 10: "#fb7299", 11: "#00bb7f", 12: "#ff2357", 13: "#6b7280",
+               14: "#ff5c8a"}
 
 
 def now_ms() -> float:
@@ -4522,7 +4523,7 @@ class Handler(BaseHTTPRequestHandler):
                 w.writerow([_fmt_ts(r.get("ts")), TYPE_NAMES.get(t, t),
                             int(r.get("uid") or 0), r.get("uname") or "",
                             r.get("message") or "",
-                            f"{float(r.get('price') or 0):.2f}" if t in (1, 2, 3) else "",
+                            f"{float(r.get('price') or 0):.2f}" if t in (1, 2, 3, 14) else "",
                             int(r.get("count") or 0) or "",
                             r.get("emoji") or ""])
             # BOM：Excel 直接双击打开时中文不乱码
@@ -4708,7 +4709,7 @@ class Handler(BaseHTTPRequestHandler):
                             r.get("channel_name") or "", r.get("channel") or "",
                             r.get("live_id") or r.get("live_key") or "", r.get("title") or "",
                             r.get("message") or "",
-                            f"{float(r.get('price') or 0):.2f}" if t in (1, 2, 3) else "",
+                            f"{float(r.get('price') or 0):.2f}" if t in (1, 2, 3, 14) else "",
                             _who(r), int(r.get("uid") or 0)])
             buf.write(b"\xef\xbb\xbf" + sbuf.getvalue().encode("utf-8"))
             ctype = "text/csv; charset=utf-8"

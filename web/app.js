@@ -39,9 +39,9 @@ const footstat = document.getElementById('footstat');
 const nav = document.getElementById('nav');
 
 const TYPE_COLOR = {0:'var(--info)',1:'var(--chart-3)',2:'var(--chart-5)',3:'var(--destructive)',
-                    4:'var(--muted-foreground)',5:'var(--chart-1)'};
+                    4:'var(--muted-foreground)',5:'var(--chart-1)',14:'#ff5c8a'};
 const TYPE_NAME = {0:'弹幕',1:'礼物',2:'舰长',3:'醒目留言',4:'进场',5:'表情',6:'分享',
-                   7:'暂停',8:'继续',9:'标题',10:'分区',11:'开始录制',12:'中断',13:'结束'};
+                   7:'暂停',8:'继续',9:'标题',10:'分区',11:'开始录制',12:'中断',13:'结束',14:'红包'};
 
 /* ---------- 主题（深色 / 浅色） ----------
    原站的 :root 是浅色变量，.dark 覆盖成深色；这里只切 html 上的 class。 */
@@ -222,7 +222,7 @@ function priceCell(r, cls){
   if(r.price){
     return el('span', cls || 'pr', '¥' + Number(r.price).toFixed(2));
   }
-  if(r.type === 1 || r.type === 2 || r.type === 3){
+  if(r.type === 1 || r.type === 2 || r.type === 3 || r.type === 14){
     const s = el('span', 'pr text-muted-foreground', '—');
     s.title = '该来源没有记录金额（免费礼物，或站点/录播姬那份缺这条的金额）';
     return s;
@@ -1872,7 +1872,7 @@ async function pageSearch(q, types, opts){
   head.appendChild(tips);
 
   // 类型切换：默认只看弹幕，避免搜「灯牌」被 37 万条礼物「粉丝团灯牌」淹没
-  const TABS = [['0','弹幕'],['1','礼物'],['2','舰长'],['3','醒目留言'],['all','全部']];
+  const TABS = [['0','弹幕'],['1','礼物'],['2','舰长'],['3','醒目留言'],['14','红包'],['all','全部']];
   const tabBar = el('div','mt-2.5 flex flex-wrap items-center gap-1');
   tabBar.appendChild(el('span','mr-1 text-[11px] text-muted-foreground','范围：'));
   TABS.forEach(([val, label])=>{
@@ -3764,7 +3764,7 @@ function renderUserToolbar(d){
   // 只看：类型筛选
   const chips = el('div','mt-3 flex flex-wrap items-center gap-1 border-t border-border/40 pt-3');
   chips.appendChild(el('span','mr-1 text-[11px] text-muted-foreground','只看：'));
-  [0,1,2,3,4].forEach(t=>{
+  [0,1,2,3,4,14].forEach(t=>{
     const on = ust.types.includes(t);
     const c = el('button','h-6.5 rounded-full border border-border/60 px-2.5 text-[11px] text-muted-foreground', TYPE_NAME[t]);
     if(on){
@@ -4172,7 +4172,7 @@ function startDiscTick(){
   }, 1000);
 }
 
-const REC_TYPE = {0:'弹幕',1:'礼物',2:'舰长',3:'醒目留言',4:'进场'};
+const REC_TYPE = {0:'弹幕',1:'礼物',2:'舰长',3:'醒目留言',4:'进场',14:'红包'};
 
 async function pageRecorder(){
   clear(app);

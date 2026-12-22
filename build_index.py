@@ -114,7 +114,7 @@ def find_sessions(root: str) -> list[str]:
     return out
 
 
-TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场"}
+TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场", 14: "红包"}
 
 
 def _merge_extra(folder: str, records: list[dict]) -> list[dict]:

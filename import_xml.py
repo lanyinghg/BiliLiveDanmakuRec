@@ -35,7 +35,7 @@ import import_recorder as IR                              # noqa: E402
 import archive_recorder as AR                             # noqa: E402
 
 TZ = timezone(timedelta(hours=8))
-TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场"}
+TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场", 14: "红包"}
 
 
 def esc_title(t: str) -> str:

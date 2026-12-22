@@ -583,7 +583,7 @@ def pick_session(group: dict, candidates: list[dict]) -> dict | None:
     return best if best_ov > 60_000 else None      # 至少重叠 1 分钟
 
 
-TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场"}
+TYPE_NAME = {0: "弹幕", 1: "礼物", 2: "舰长", 3: "醒目留言", 4: "进场", 14: "红包"}
 
 
 def existing_records(folder: str) -> tuple[set, int, int]:

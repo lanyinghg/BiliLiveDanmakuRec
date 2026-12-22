@@ -275,6 +275,27 @@ def normalize(cmd: str, d: dict, recv_ms: int) -> dict | None:
             "message": data.get("message") or "",
             "price": _num(data.get("price")), "count": 1,
         }
+    if cmd in ("POPULARITY_RED_POCKET_NEW", "POPULARITY_RED_POCKET_V2_NEW"):
+        # 发送红包（人气红包/礼物红包）—— 2026-12-22 用 bili_ws_probe.py 抓包实测：
+        #   POPULARITY_RED_POCKET_NEW    老格式：price=元（20 = 20 元？实测 price 20 对应 price_gold 2000）
+        #   POPULARITY_RED_POCKET_V2_NEW 新格式：多一个 price_gold（金瓜子，2000=2 元）
+        #   两条是同一事件的两个版本（同一秒各来一条），归一化后内容一致，靠 store 的秒级指纹去重。
+        #   rp_type: 0=礼物红包、3=电池红包（V2 的 gift_name 分别是「礼物红包」「电池红包」；v1 的 gift_name 都是「红包」）。
+        #   START / V2_START 是「红包开始」广播（无 uid/金额含义按 lot 计），不归事件。
+        data = d.get("data") or {}
+        rp_type = int(_num(data.get("rp_type")))
+        name = {0: "礼物红包", 3: "电池红包"}.get(rp_type) or (data.get("gift_name") or "红包")
+        gold = _num(data.get("price_gold"))
+        if gold <= 0:
+            gold = _num(data.get("price")) * 100      # v1 只有 price（元）
+        ts_s = _num(data.get("start_time")) or _num(data.get("current_time"))
+        return {
+            "type": 14, "ts": int(ts_s * 1000) if ts_s else recv_ms,
+            "uid": int(_num(data.get("uid"))), "uname": data.get("uname") or "",
+            "message": str(name),
+            "price": round(gold / 1000.0, 2),
+            "count": int(_num(data.get("num"), 1)),
+        }
     if cmd == "INTERACT_WORD":
         data = d.get("data") or {}
         if int(_num(data.get("msg_type"))) not in (1, 2):   # 1 进入 2 关注

@@ -236,6 +236,7 @@ def main(argv=None) -> int:
                 try:
                     outf.write(json.dumps({"t": ts, "cmd": cmd, "payload": payload},
                                           ensure_ascii=False) + "\n")
+                    outf.flush()
                 except Exception:
                     pass
 
