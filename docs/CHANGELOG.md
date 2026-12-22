@@ -68,6 +68,13 @@
 
 - 2026-12-22 修（黑名单列表「渲染黑名单失败：appendChild parameter 1 is not of type Node」）：`paint()` 里 `row.appendChild(el('span',...).title = 'uid '+it.uid)` 的写法把赋值表达式的结果（字符串）传给了 `appendChild`；改为先建 span 赋 `title` 再 `appendChild`。已用 DOM shim 验证列表正常渲染出 uid / 昵称 / 主页↗ / 移除 四列。
 
+- 2026-12-22 新工具：`bili_ws_probe.py` 独立弹幕 WS 探针（用于发现「发送红包」等未映射 cmd）
+  - 背景：DevTools 里 B 站弹幕帧是二进制（16 字节头 + zlib/brotli 压缩），Messages 只显示 Binary message；项目 `proto.normalize()` 只认 7 种 cmd，其他（红包之类）丢弃。
+  - 脚本：`python bili_ws_probe.py --room <room_id> [--seconds 120] [--all|--dump-all|--full|--no-cookie]`：
+    - 复用 `BiliApi.danmu_info()` 拿 token/hosts、`proto` 解包；默认带 `recorder/config.json` 的 cookie（游客只能收到 LOG_IN_NOTICE）。
+    - 已识别 cmd 默认不逐条打印（`--all` 才打）；系统类未知 cmd（STOP_LIVE_ROOM_LIST 等）静默，**其他未识别 cmd（★重点，红包在这里）打印 cmd 名 + payload**；所有未识别原始 JSON 追加写入 `bili_ws_probe_<room>.jsonl`，结束打印 cmd 计数统计。
+    - 实测：在播房间 18 秒收到 60 帧（DANMU_MSG/INTERACT_WORD_V2 等），未识别 13 种系统类。用法：发红包前启动它 → 发红包 → 看输出里有没有新的 ★未识别 cmd。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：
