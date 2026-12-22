@@ -99,6 +99,15 @@
   - `webapp.py`：`session_detail`（录制场次页）与 `RECDB.user_events`（用户页未归档场次）返回 `extra`（老库无列时自动跳过，兼容）。
   - 前端：录制场次页 `mkRecLiveRow`、用户页 `actRow`、归档场次页 `evRow` 对 type=14 且带 `extra.rp_cond` 的行显示「条件：…」小徽标（悬停看完整 extra JSON）。
 
+- 2026-12-22 前端更新（用户要求）：① 场次页类型筛选加「红包」；② 新增「红包统计」页面（像盲盒页）
+  - `web/app.js`：场次页(#/live/<id>) 类型 chips 加 `['14','红包']`；新增路由 `#/redpacket` → `pageRedpacket()`；用户页 chips 与搜索页 TABS 之前已加红包。
+  - `web/index.html`：侧栏导航在「盲盒」后加「红包」入口（data-path="/redpacket"）。
+  - 后端 `webapp.py` 新增 `redpacket_stats()` + `GET /api/redpacket?uid=&live=&top=`：读录制库 `events type=14` **单次全表扫描**（type 无索引，一次 ~2.5s；多 SQL 会 6 连扫超时）后 Python 聚合：`summary{count,amount,sessions,senders,people}`、`by_type[{type,count,amount,people}]`、`users[{uid,uname,count,amount,people,by_type{类型:{count,amount}}}]`、`sessions[{live_key,uname,title,ts,count,amount,people,by_type}]`。
+  - 前端 `pageRedpacket`：筛选（发送人 UID / 场次 live_key）、总览 5 项（总次数/总金额/发送人数/涉及场次/累计人数）、按类型汇总卡片、Tab「按用户 / 按场次」列表（次数、金额、各类型明细 `电池红包 1次 ¥2.00 · 礼物红包 1次 ¥2.00`）；`RP_TYPE_NAME` 映射（0 礼物红包 / 3 电池红包）可随时改。
+  - 实测：临时库 3 条红包 → summary count=3 amount=5.0 people=45，by_type 3:2次¥3.0 / 0:1次¥2.0，users/sessions 的 by_type 明细正确。
+  - 注意：events 只有 extra 列（新库已迁移），重启到现在 type=14 仍为 0 条（还没新红包）；老红包（被丢弃的）不会统计。已归档且被 prune 的场次事件不在录制库 → 统计不含。
+  - 副作用：重启 webapp 时（webapp.main → RECORDER.start）发现录制端没跑 → 新起了 worker pid 107820 / controller 105584（17:24:31），录制端已在跑新代码（含红包映射）。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

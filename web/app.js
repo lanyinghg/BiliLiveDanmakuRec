@@ -1614,7 +1614,7 @@ async function pageLive(id){
   left.appendChild(sin);
 
   const chips = el('div','flex flex-wrap items-center gap-1');
-  [['0','弹幕'],['1','礼物'],['2','舰长'],['3','醒目留言'],['4','进场']].forEach(([t, label])=>{
+  [['0','弹幕'],['1','礼物'],['2','舰长'],['3','醒目留言'],['4','进场'],['14','红包']].forEach(([t, label])=>{
     const c = el('button','h-6.5 rounded-full border border-border/60 px-2.5 text-[11px] text-muted-foreground', label);
     c.onclick = ()=>{
       const idx = st.types.indexOf(+t);
@@ -2831,6 +2831,143 @@ function openQrLogin(onDone){
       status.textContent = '✗ ' + (e.message || '失败');
     }
   })();
+}
+
+/* ---------- 红包统计页 ---------- */
+/* 读 /api/redpacket（录制库 events type=14 聚合）：总览 + 按类型 + 每用户（各类型次数/金额）+ 每场（各类型次数/金额） */
+const RP_TYPE_NAME = {0: '礼物红包', 3: '电池红包'};   // 后端 rp_type 原值；新类型映射改这里即可
+const rpTypeName = t => RP_TYPE_NAME[t] || ('红包(' + t + ')');
+async function pageRedpacket(){
+  document.title = '红包统计 · BiliLiveDanmakuRec';
+  clear(app);
+  app.appendChild(el('h1','mb-1 text-base font-semibold','红包统计'));
+  app.appendChild(el('div','mb-4 text-xs leading-relaxed text-muted-foreground',
+    '统计录制库里的红包事件（type=14）：每次发送的红包类型、价值、份数（人数）、发送人、时间与参与条件。'
+    + '单位：¥（金瓜子/1000）。仅统计录制端 events 表（已归档场次如已清理则不包含）。'));
+
+  const rp = { uid:'', live:'', tab:'users', top:50 };
+  // 筛选栏
+  const bar = el('div','mb-3 flex flex-wrap items-center gap-2');
+  const uidInp = el('input','h-8 w-40 rounded-lg border border-border/70 bg-background/70 px-2.5 text-xs outline-none');
+  uidInp.placeholder = '指定发送人 UID（可选）';
+  const liveInp = el('input','h-8 w-56 rounded-lg border border-border/70 bg-background/70 px-2.5 text-xs outline-none');
+  liveInp.placeholder = '指定场次 live_key（可选）';
+  const qBtn = el('button','h-8 rounded-lg border border-border/60 px-3 text-xs font-semibold hover:bg-muted','查询');
+  qBtn.onclick = ()=>{ rp.uid = uidInp.value.trim(); rp.live = liveInp.value.trim(); load(); };
+  [uidInp, liveInp].forEach(x=> x.onkeydown = e=>{ if(e.key === 'Enter') qBtn.onclick(); });
+  bar.append(uidInp, liveInp, qBtn);
+  app.appendChild(bar);
+
+  const summary = el('div','mb-3 rounded-xl border border-border/60 bg-card/40 p-4');
+  const cols = el('div','grid grid-cols-2 gap-3 sm:grid-cols-5');
+  summary.appendChild(cols);
+  app.appendChild(summary);
+
+  // 按类型汇总卡片
+  const typeBox = el('div','mb-3 flex flex-wrap gap-2');
+  app.appendChild(typeBox);
+
+  // Tab: 按用户 / 按场次
+  const tabBar = el('div','mb-2 flex items-center gap-1');
+  const tabUsers = el('button','h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted','按用户');
+  const tabSess = el('button','h-7 rounded-md px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted','按场次');
+  const paintTabs = ()=>{
+    [[tabUsers,'users'],[tabSess,'sessions']].forEach(([b,k])=>{
+      if(rp.tab === k){ b.style.background='var(--primary)'; b.style.color='var(--primary-foreground)'; }
+      else { b.style.background=''; b.style.color=''; }
+    });
+  };
+  tabUsers.onclick = ()=>{ rp.tab = 'users'; paintTabs(); renderLists(); };
+  tabSess.onclick = ()=>{ rp.tab = 'sessions'; paintTabs(); renderLists(); };
+  tabBar.append(tabUsers, tabSess);
+  app.appendChild(tabBar);
+
+  const listBox = el('div','rounded-xl border border-border/60 bg-card/40 p-4');
+  app.appendChild(listBox);
+
+  const money = v => '¥' + Number(v || 0).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2});
+  let data = null;
+
+  const typeCell = (bt)=>{
+    if(!bt || typeof bt !== 'object') return '';
+    const parts = Object.keys(bt).map(k=>{
+      const x = bt[k] || {};
+      return rpTypeName(Number(k)) + ' ' + fmtN(x.count || 0) + '次 ' + money(x.amount || 0);
+    });
+    return parts.join(' · ');
+  };
+
+  const renderLists = ()=>{
+    clear(listBox);
+    if(!data){ listBox.appendChild(el('div','py-4 text-center text-xs text-muted-foreground','加载中…')); return; }
+    const rows = rp.tab === 'users' ? (data.users || []) : (data.sessions || []);
+    if(!rows.length){ listBox.appendChild(el('div','py-4 text-center text-xs text-muted-foreground','暂无红包记录')); return; }
+    const head = el('div','mb-1 flex items-center gap-2 px-2 text-[11px] text-muted-foreground');
+    if(rp.tab === 'users'){
+      head.append(el('span','w-6','#'), el('span','min-w-0 flex-1','发送人（点击看主页）'),
+        el('span','w-20 text-right','次数'), el('span','w-24 text-right','金额'),
+        el('span','min-w-0 flex-1 hidden sm:block','各类型明细'));
+    }else{
+      head.append(el('span','w-6','#'), el('span','min-w-0 flex-1','主播 / 场次'),
+        el('span','w-20 text-right','次数'), el('span','w-24 text-right','金额'),
+        el('span','min-w-0 flex-1 hidden sm:block','各类型明细'));
+    }
+    listBox.appendChild(head);
+    rows.forEach((r, i)=>{
+      const row = el('div','flex flex-wrap items-center gap-2 rounded-lg px-2 py-1.5 text-xs hover:bg-muted/40');
+      row.appendChild(el('span','w-6 shrink-0 text-[11px] text-muted-foreground', String(i+1)));
+      if(rp.tab === 'users'){
+        const nm = el('span','min-w-0 flex-1 truncate', (r.uname || ('uid ' + r.uid)));
+        nm.title = 'uid ' + r.uid;
+        if(r.uid){ nm.style.cursor='pointer'; nm.onclick = ()=> location.hash = '#/user/' + r.uid; }
+        row.appendChild(nm);
+      }else{
+        const nm = el('span','min-w-0 flex-1 truncate', (r.uname || '(未知主播)') + ' · ' + (r.title || r.live_key));
+        nm.title = r.live_key;
+        nm.style.cursor='pointer'; nm.onclick = ()=>{ if(String(r.live_key).startsWith('live')) location.hash = '#/live/' + r.live_key; else location.hash = '#/rec/' + r.live_key; };
+        row.appendChild(nm);
+      }
+      row.appendChild(el('span','w-20 shrink-0 text-right tabular-nums', fmtN(r.count || 0) + ' 次'));
+      row.appendChild(el('span','w-24 shrink-0 text-right tabular-nums font-medium', money(r.amount || 0)));
+      row.appendChild(el('span','min-w-0 flex-1 truncate text-[11px] text-muted-foreground hidden sm:block', typeCell(r.by_type)));
+      listBox.appendChild(row);
+    });
+  };
+
+  async function load(){
+    clear(cols);
+    cols.appendChild(statBlock('总次数', '…'));
+    try{
+      const p = new URLSearchParams();
+      if(rp.uid) p.set('uid', rp.uid);
+      if(rp.live) p.set('live', rp.live);
+      p.set('top', String(rp.top));
+      const d = await api('/api/redpacket?' + p.toString());
+      if(d.error){ clear(cols); cols.appendChild(emptyBox('读取失败：' + d.error)); data = null; renderLists(); return; }
+      data = d;
+      const s = d.summary || {};
+      clear(cols);
+      cols.appendChild(statBlock('总次数', fmtN(s.count || 0)));
+      cols.appendChild(statBlock('总金额', money(s.amount || 0), true));
+      cols.appendChild(statBlock('发送人数', fmtN(s.senders || 0)));
+      cols.appendChild(statBlock('涉及场次', fmtN(s.sessions || 0)));
+      cols.appendChild(statBlock('累计人数', fmtN(s.people || 0)));
+      // 按类型汇总
+      clear(typeBox);
+      (d.by_type || []).forEach(t=>{
+        const card = el('div','flex items-center gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-1.5 text-xs');
+        card.append(el('span','font-medium', rpTypeName(Number(t.type))),
+          el('span','tabular-nums text-muted-foreground', fmtN(t.count || 0) + ' 次'),
+          el('span','tabular-nums font-medium text-amber-600 dark:text-amber-400', money(t.amount || 0)));
+        typeBox.appendChild(card);
+      });
+      renderLists();
+    }catch(e){
+      clear(cols); cols.appendChild(emptyBox('读取失败：' + e.message));
+    }
+  }
+  paintTabs();
+  load();
 }
 
 /* ---------- 盲盒盈亏页 ---------- */
@@ -7605,6 +7742,7 @@ async function route(){
         { channel: qs.get('channel') || '', uname: qs.get('uname') || '', uid: qs.get('uid') || '', exact: qs.get('exact') === '1' });
     else if(path === '/query'){ document.title = '查询 · BiliLiveDanmakuRec'; await pageQuery(); }
     else if(path === '/blind'){ document.title = '盲盒盈亏 · BiliLiveDanmakuRec'; await pageBlind(); }
+    else if(path === '/redpacket'){ document.title = '红包统计 · BiliLiveDanmakuRec'; await pageRedpacket(); }
     else if(path === '/settings'){ document.title = '参数设置 · BiliLiveDanmakuRec'; await pageSettings(); }
     else if(path === '/transfer'){ await pageTransfer(qs); }
     else if(path === '/replay'){ await pageReplay(qs); }

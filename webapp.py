@@ -7689,6 +7689,105 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             con.close()
 
+    def redpacket_stats(self, uid: str = "", live: str = "", source: str = "",
+                        top: int = 50) -> dict:
+        """红包统计（读录制库 events 里 type=14 的行）：每人/每场 发送的每种红包的 次数/金额。
+
+        注意：events 表 ~800 万行且 type 无索引，任何带 `type=14` 的查询都要整表扫（约 4 秒）。
+        所以这里只扫 **一次**（SELECT 全部 type=14 行），聚合全在 Python 里做，
+        别写成多条聚合 SQL（6 条查询 = 6 次全表扫 ≈ 25 秒，实测会超时）。
+        """
+        if not os.path.exists(REC_DB):
+            return {"error": "录制库不存在"}
+        try:
+            con = sqlite3.connect(f"file:{REC_DB}?mode=ro", uri=True, timeout=10)
+        except Exception as e:
+            return {"error": str(e)}
+        try:
+            cols = {r[1] for r in con.execute("PRAGMA table_info(events)")}
+            has_extra = "extra" in cols
+            cond = ["type=14"]
+            args: list = []
+            if live:
+                cond.append("live_key=?")
+                args.append(live)
+            if uid:
+                try:
+                    cond.append("uid=?")
+                    args.append(int(uid))
+                except (TypeError, ValueError):
+                    pass
+            where = " AND ".join(cond)
+            sel = "SELECT live_key, ts, uid, uname, price" + (", extra" if has_extra else "")
+            rows = con.execute(f"{sel} FROM events WHERE {where}", args).fetchall()
+            # 场次主播名/标题（sessions 表小，直接全取）
+            smeta = {}
+            try:
+                for lk, un, tt in con.execute("SELECT live_key, uname, title FROM sessions").fetchall():
+                    smeta[lk] = (un or "", tt or "")
+            except Exception:
+                pass
+            total_c = 0
+            total_amt = 0.0
+            total_ppl = 0
+            sessions_set = set()
+            senders_set = set()
+            by_type = {}
+            users = {}
+            sess = {}
+            for lk, ts, uid2, uname, price, extra in (rows if has_extra else [r + ("",) for r in rows]):
+                ex = {}
+                if extra:
+                    try:
+                        ex = json.loads(extra) or {}
+                    except Exception:
+                        ex = {}
+                rt = int(ex.get("rp_type", -1)) if ex.get("rp_type") is not None else -1
+                ppl = int(ex.get("rp_num") or 0)
+                amt = float(price or 0)
+                total_c += 1; total_amt += amt; total_ppl += ppl
+                sessions_set.add(lk); senders_set.add(uid2 or 0)
+                b = by_type.setdefault(rt, {"count": 0, "amount": 0.0, "people": 0})
+                b["count"] += 1; b["amount"] += amt; b["people"] += ppl
+                uu = users.setdefault(int(uid2 or 0), {"uid": int(uid2 or 0), "uname": uname or "", "count": 0,
+                                                       "amount": 0.0, "people": 0, "by_type": {}})
+                uu["count"] += 1; uu["amount"] += amt; uu["people"] += ppl
+                ub = uu["by_type"].setdefault(str(rt), {"count": 0, "amount": 0.0})
+                ub["count"] += 1; ub["amount"] += amt
+                ss = sess.setdefault(lk, {"live_key": lk, "count": 0, "amount": 0.0, "people": 0,
+                                          "ts": 0, "by_type": {}})
+                ss["count"] += 1; ss["amount"] += amt; ss["people"] += ppl
+                ss["ts"] = max(ss["ts"], int(ts or 0))
+                sb = ss["by_type"].setdefault(str(rt), {"count": 0, "amount": 0.0})
+                sb["count"] += 1; sb["amount"] += amt
+            users_out = sorted(users.values(), key=lambda x: -x["amount"])[:int(top)]
+            for u2 in users_out:
+                u2["amount"] = round(u2["amount"], 2)
+                for k2 in u2["by_type"]:
+                    u2["by_type"][k2]["amount"] = round(u2["by_type"][k2]["amount"], 2)
+            sess_out = sorted(sess.values(), key=lambda x: -x["ts"])[:int(top)]
+            for x in sess_out:
+                x["amount"] = round(x["amount"], 2)
+                for k2 in x["by_type"]:
+                    x["by_type"][k2]["amount"] = round(x["by_type"][k2]["amount"], 2)
+                nm, ttl = smeta.get(x["live_key"], ("", ""))
+                x["uname"] = nm; x["title"] = ttl
+            return {
+                "summary": {"count": total_c, "amount": round(total_amt, 2),
+                            "sessions": len(sessions_set), "senders": len(senders_set),
+                            "people": total_ppl},
+                "has_extra": has_extra,
+                "by_type": [{"type": t, "count": v["count"], "amount": round(v["amount"], 2),
+                             "people": v["people"]} for t, v in
+                            sorted(by_type.items(), key=lambda kv: -kv[1]["count"])],
+                "users": users_out,
+                "sessions": sess_out,
+            }
+        except Exception as e:
+            return {"error": str(e)[:200]}
+        finally:
+            con.close()
+
     def user_blind(self, uid: int, top: int = 12) -> dict:
         """单个用户的盲盒盈亏（读录制库 gift_records，主播名走 backup/state.db）。"""
         if not os.path.exists(REC_DB):
@@ -8586,6 +8685,12 @@ class Handler(BaseHTTPRequestHandler):
             g = lambda k: (qs.get(k) or [""])[0]
             return self.send_json(self.blind_stats(
                 g("live"), g("uid"), g("source"), min(int(g("top") or 10), 200)))
+
+        if path == "/api/redpacket":
+            # 红包统计（录制库 events type=14：每人/每场 各类型红包的 次数/金额）
+            g = lambda k: (qs.get(k) or [""])[0]
+            return self.send_json(self.redpacket_stats(
+                g("uid"), g("live"), g("source"), min(int(g("top") or 50), 500)))
 
         m = re.match(r"^/api/recorder/live/([A-Za-z0-9_\-]+)$", path)
         if m:
