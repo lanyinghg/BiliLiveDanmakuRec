@@ -2835,7 +2835,7 @@ function openQrLogin(onDone){
 
 /* ---------- 红包统计页 ---------- */
 /* 读 /api/redpacket（录制库 events type=14 聚合）：总览 + 按类型 + 每用户（各类型次数/金额）+ 每场（各类型次数/金额） */
-const RP_TYPE_NAME = {0: '礼物红包', 3: '电池红包'};   // 后端 rp_type 原值；新类型映射改这里即可
+const RP_TYPE_NAME = {0: '礼物红包', 3: '电池红包', 4: '亲密度红包'};   // 后端 rp_type 原值；新类型映射改这里即可
 const rpTypeName = t => RP_TYPE_NAME[t] || ('红包(' + t + ')');
 async function pageRedpacket(){
   document.title = '红包统计 · BiliLiveDanmakuRec';

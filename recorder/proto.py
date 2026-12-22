@@ -280,11 +280,11 @@ def normalize(cmd: str, d: dict, recv_ms: int) -> dict | None:
         #   POPULARITY_RED_POCKET_NEW    老格式：price=元（20 = 20 元？实测 price 20 对应 price_gold 2000）
         #   POPULARITY_RED_POCKET_V2_NEW 新格式：多一个 price_gold（金瓜子，2000=2 元）
         #   两条是同一事件的两个版本（同一秒各来一条），归一化后内容一致，靠 store 的秒级指纹去重。
-        #   rp_type: 0=礼物红包、3=电池红包（V2 的 gift_name 分别是「礼物红包」「电池红包」；v1 的 gift_name 都是「红包」）。
+        #   rp_type: 0=礼物红包、3=电池红包、4=亲密度红包（用户 2026-12-22 确认）——V2 的 gift_name 带类型名；v1 的 gift_name 都是「红包」。
         #   START / V2_START 是「红包开始」广播（无 uid/金额含义按 lot 计），不归事件。
         data = d.get("data") or {}
         rp_type = int(_num(data.get("rp_type")))
-        name = {0: "礼物红包", 3: "电池红包"}.get(rp_type) or (data.get("gift_name") or "红包")
+        name = {0: "礼物红包", 3: "电池红包", 4: "亲密度红包"}.get(rp_type) or (data.get("gift_name") or "红包")
         gold = _num(data.get("price_gold"))
         if gold <= 0:
             gold = _num(data.get("price")) * 100      # v1 只有 price（元）
@@ -315,7 +315,7 @@ def normalize(cmd: str, d: dict, recv_ms: int) -> dict | None:
             if num:
                 break
         rp_type = int(_num(data.get("rp_type")))
-        name = {0: "礼物红包", 3: "电池红包"}.get(rp_type) or "红包"
+        name = {0: "礼物红包", 3: "电池红包", 4: "亲密度红包"}.get(rp_type) or "红包"
         ts_s = _num(data.get("start_time")) or _num(data.get("current_time"))
         # 参与条件：danmu 非空 = 发弹幕参与；need_follow = 需关注；rp_guard_info 非空 = 需大航海；
         # join_requirement 原值存档（语义未公开，实测 2 = 无额外条件、1 的例子带口令弹幕）。
