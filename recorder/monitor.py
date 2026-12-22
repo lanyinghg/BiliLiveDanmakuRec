@@ -175,6 +175,11 @@ class Monitor:
         # 重启恢复：上一次在录的房间快照 + 保护期（这段时间里规则层还没追上，
         # 不按「期望状态里没有」把它们停掉）。见 _load_resume_snapshot()。
         self._resumed: dict[int, dict] = {}
+        # 红包人数（份数）关联：NEW 比 START 约早 1 秒到；START 的 awards[].num 才是份数。
+        #   _rp_lots[live_key][lot_id] = num          （START 先到的情况）
+        #   _rp_pending[live_key][lot_id] = (ev, ts)  （NEW 先到、等 START 来补）
+        self._rp_lots: dict[str, dict[int, int]] = {}
+        self._rp_pending: dict[str, dict[int, tuple]] = {}
         self._resume_until = 0.0
         # 已归档的事件在录制库里还留一份（归档只打标记）。留几天用于「副本坏了重写」，
         # 超过就从 sqlite 里删掉 —— 否则一天涨 150 MB，见 store.prune_archived_events。
@@ -667,6 +672,38 @@ class Monitor:
             self._last_event[live_key] = time.time()
         if self._dedup_history_event(live_key, ev):
             return
+        # ---- 红包（type=14）：NEW 与 START 合并出「份数（人数）」 ----
+        # START 带 awards[].num = 红包份数（实测 2元/20人 -> num=20），单独不写库；
+        # NEW 先到（约早 1 秒），等 START 到了给 message 补上「 · N人」。
+        if int(ev.get("type") or 0) == 14:
+            try:
+                _lot = int(ev.get("lot_id") or 0)
+                if ev.get("_rp_start"):
+                    _n = int(ev.get("rp_num") or 0)
+                    if _lot and _n:
+                        with self._lock:
+                            self._rp_lots.setdefault(live_key, {})[_lot] = _n
+                            _pend = self._rp_pending.get(live_key) or {}
+                            _wait = _pend.pop(_lot, None)
+                        if _wait and _wait[0]:
+                            _ev0 = _wait[0]
+                            if "·" not in str(_ev0.get("message") or ""):
+                                _ev0["message"] = "%s · %d人" % (_ev0.get("message") or "红包", _n)
+                            buf.append(_ev0)
+                    return
+                # NEW：看 START 是否已到（START 先到的情况），已到就直接补；没到就存 pending 等 3 秒
+                _n = 0
+                with self._lock:
+                    _n = int((self._rp_lots.get(live_key) or {}).get(_lot) or 0)
+                if _n:
+                    if "·" not in str(ev.get("message") or ""):
+                        ev["message"] = "%s · %d人" % (ev.get("message") or "红包", _n)
+                else:
+                    with self._lock:
+                        self._rp_pending.setdefault(live_key, {})[_lot or id(ev)] = (ev, time.time())
+                    return
+            except Exception:
+                pass
         buf.append(ev)
         # 表情：积累「名 ↔ 图床地址」字典（归档数据的 [URL] 靠它还原成 [名称]）
         if ev.get("type") == 0 and ev.get("emoji") and ev.get("emoji_name"):
@@ -684,6 +721,18 @@ class Monitor:
     def _flush_loop(self, live_key: str, buf: list) -> None:
         while not self._stop.is_set():
             self._stop.wait(5)
+            # 红包 NEW 等 START 超过 3 秒还没来 → 按原样（无份数）写出
+            try:
+                _now = time.time()
+                _rel = []
+                with self._lock:
+                    _pend = self._rp_pending.get(live_key) or {}
+                    for _k in [k for k, (e0, t0) in _pend.items() if _now - float(t0 or 0) >= 3.0]:
+                        _rel.append(_pend.pop(_k)[0])
+                if _rel:
+                    buf.extend(_rel)
+            except Exception:
+                pass
             with self._lock:
                 if not buf:
                     continue

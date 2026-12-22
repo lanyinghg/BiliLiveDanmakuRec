@@ -83,6 +83,13 @@
   - 统计口径：红包不计入「消费/收入」（`type IN (1,2,3)` 未动——红包是发给观众的红包，不是打赏给主播）。
   - 生效：webapp 已单独重启（新 TYPE_NAMES/导出/筛选生效）；**录制端（worker/controller）未重启**，`proto.py` 的实时解析要等用户拍板后重启才生效（之前的会话已存红包事件不会补）。
 
+- 2026-12-22 红包份数（人数）补充：`POPULARITY_RED_POCKET_*_START` 的 `awards[].num` = 红包份数（实测「2元/20人」的电池红包 → 20）
+  - `proto.normalize()`：START/V2_START 也返回事件（`_rp_start=1`, `rp_num=awards[0].num`, `lot_id`, `total_price` ），仅作补丁用。
+  - `monitor._on_event()`：NEW 比 START 约早 1 秒到 → 用 `lot_id` 关联：先到的 NEW 暂存 `_rp_pending`（3 秒内等 START），START 到了给 message 补「 · N人」；
+    START 先到则记 `_rp_lots[lot]=num`，后到 NEW 直接补；`_flush_loop` 每 5 秒释放超时（>3s）的 pending（按原样无份数写出）。START 本身不单独写库（拦截）。
+  - 实测（抓包数据按真实顺序回放）：`电池红包 · 20人 2.0`，store 去重后入库 1 条。
+  - 注意：本次抓包中「礼物红包」只抓到 `_NEW` 两条，**没有 START**（份数 15 没出现在数据里）——需再发一次礼物红包确认它的份数走哪条 cmd。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

@@ -295,6 +295,29 @@ def normalize(cmd: str, d: dict, recv_ms: int) -> dict | None:
             "message": str(name),
             "price": round(gold / 1000.0, 2),
             "count": int(_num(data.get("num"), 1)),
+            "rp_type": rp_type, "lot_id": int(_num(data.get("lot_id"))),
+        }
+    if cmd in ("POPULARITY_RED_POCKET_START", "POPULARITY_RED_POCKET_V2_START"):
+        # 红包开始广播：带份数（awards[].num = 能被抢的份数，实测 2元/20人）。
+        # 只作为「红包 NEW 的补丁」用（NEW 先到、START 后到 1 秒）：monitor 用 lot_id 关联后
+        # 会给对应事件 message 加上「·N人」，本身不单独入库（_rp_start=1 标记，monitor 拦截）。
+        data = d.get("data") or {}
+        num = 0
+        for a in (data.get("awards") or []):
+            try:
+                num = int(a.get("num") or 0)
+            except Exception:
+                num = 0
+            if num:
+                break
+        rp_type = int(_num(data.get("rp_type")))
+        ts_s = _num(data.get("start_time")) or _num(data.get("current_time"))
+        return {
+            "type": 14, "ts": int(ts_s * 1000) if ts_s else recv_ms,
+            "uid": int(_num(data.get("sender_uid"))), "uname": data.get("sender_name") or "",
+            "message": "", "price": round(_num(data.get("total_price")) / 1000.0, 2),
+            "count": num, "_rp_start": 1,
+            "rp_type": rp_type, "lot_id": int(_num(data.get("lot_id"))), "rp_num": num,
         }
     if cmd == "INTERACT_WORD":
         data = d.get("data") or {}
