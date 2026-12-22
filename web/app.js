@@ -2836,7 +2836,7 @@ function openQrLogin(onDone){
 /* ---------- 红包统计页 ---------- */
 /* 读 /api/redpacket（录制库 events type=14 聚合）：总览 + 按类型 + 每用户（各类型次数/金额）+ 每场（各类型次数/金额） */
 const RP_TYPE_NAME = {0: '礼物红包', 3: '电池红包', 4: '亲密度红包'};   // 后端 rp_type 原值；新类型映射改这里即可
-const rpTypeName = t => RP_TYPE_NAME[t] || ('红包(' + t + ')');
+const rpTypeName = (t, fallbackName) => fallbackName || (RP_TYPE_NAME[t] ? RP_TYPE_NAME[t] : ('红包(' + t + ')'));   // 优先用后端 extra.rp_type_name（新类型改后端映射即可）
 async function pageRedpacket(){
   document.title = '红包统计 · BiliLiveDanmakuRec';
   clear(app);
@@ -2890,9 +2890,10 @@ async function pageRedpacket(){
 
   const typeCell = (bt)=>{
     if(!bt || typeof bt !== 'object') return '';
+    const tnames = (data && data.type_names) || {};
     const parts = Object.keys(bt).map(k=>{
       const x = bt[k] || {};
-      return rpTypeName(Number(k)) + ' ' + fmtN(x.count || 0) + '次 ' + money(x.amount || 0);
+      return rpTypeName(Number(k), x.name || tnames[k]) + ' ' + fmtN(x.count || 0) + '次 ' + money(x.amount || 0);
     });
     return parts.join(' · ');
   };
@@ -2956,7 +2957,7 @@ async function pageRedpacket(){
       clear(typeBox);
       (d.by_type || []).forEach(t=>{
         const card = el('div','flex items-center gap-2 rounded-lg border border-border/60 bg-card/40 px-3 py-1.5 text-xs');
-        card.append(el('span','font-medium', rpTypeName(Number(t.type))),
+        card.append(el('span','font-medium', rpTypeName(Number(t.type), t.name || (d.type_names || {})[String(t.type)])),
           el('span','tabular-nums text-muted-foreground', fmtN(t.count || 0) + ' 次'),
           el('span','tabular-nums font-medium text-amber-600 dark:text-amber-400', money(t.amount || 0)));
         typeBox.appendChild(card);

@@ -7735,6 +7735,7 @@ class Handler(BaseHTTPRequestHandler):
             by_type = {}
             users = {}
             sess = {}
+            type_names: dict = {}
             for lk, ts, uid2, uname, price, extra in (rows if has_extra else [r + ("",) for r in rows]):
                 ex = {}
                 if extra:
@@ -7743,6 +7744,9 @@ class Handler(BaseHTTPRequestHandler):
                     except Exception:
                         ex = {}
                 rt = int(ex.get("rp_type", -1)) if ex.get("rp_type") is not None else -1
+                _nm0 = str(ex.get("rp_type_name") or "")
+                if _nm0:
+                    type_names.setdefault(rt, _nm0)
                 ppl = int(ex.get("rp_num") or 0)
                 amt = float(price or 0)
                 total_c += 1; total_amt += amt; total_ppl += ppl
@@ -7777,9 +7781,11 @@ class Handler(BaseHTTPRequestHandler):
                             "sessions": len(sessions_set), "senders": len(senders_set),
                             "people": total_ppl},
                 "has_extra": has_extra,
-                "by_type": [{"type": t, "count": v["count"], "amount": round(v["amount"], 2),
+                "by_type": [{"type": t, "name": type_names.get(t, ""), "count": v["count"],
+                             "amount": round(v["amount"], 2),
                              "people": v["people"]} for t, v in
                             sorted(by_type.items(), key=lambda kv: -kv[1]["count"])],
+                "type_names": {str(k): v for k, v in type_names.items()},
                 "users": users_out,
                 "sessions": sess_out,
             }
