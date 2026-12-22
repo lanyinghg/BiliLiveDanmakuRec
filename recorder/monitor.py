@@ -150,6 +150,30 @@ def ts2str(ms_or_s: int, is_ms: bool = True) -> str:
     return datetime.fromtimestamp(ms_or_s / 1000 if is_ms else ms_or_s).strftime("%m-%d %H:%M:%S")
 
 
+def _merge_rp_meta(ev: dict, meta: dict) -> None:
+    """把红包 START 的份数/条件合并进 NEW 事件：message 追加「 · N人」，extra 补 rp_num/rp_cond 等。"""
+    try:
+        n = int(meta.get("rp_num") or 0)
+        msg = str(ev.get("message") or "红包")
+        if n and "·" not in msg:
+            ev["message"] = "%s · %d人" % (msg, n)
+        ex = ev.get("extra")
+        if not isinstance(ex, dict):
+            ex = {}
+        ex["rp_num"] = n
+        for k in ("rp_cond", "rp_join", "rp_danmu", "rp_follow", "rp_guard", "rp_end", "rp_last"):
+            if k in meta:
+                ex[k] = meta[k]
+        ex["rp_type"] = int(ev.get("rp_type") or ex.get("rp_type") or 0)
+        ex["rp_type_name"] = ev.get("message") and msg.split(" · ")[0] or ex.get("rp_type_name") or "红包"
+        ex["rp_price"] = float(ev.get("price") or ex.get("rp_price") or 0)
+        ex["rp_lot"] = int(ev.get("lot_id") or ex.get("rp_lot") or 0)
+        ex["rp_cond"] = meta.get("rp_cond") if meta.get("rp_cond") is not None else ex.get("rp_cond", "")
+        ev["extra"] = ex
+    except Exception:
+        pass
+
+
 class Monitor:
     def __init__(self, config: dict):
         self.cfg = config
@@ -681,23 +705,28 @@ class Monitor:
                 if ev.get("_rp_start"):
                     _n = int(ev.get("rp_num") or 0)
                     if _lot and _n:
+                        _meta = {"rp_num": _n, "rp_cond": ev.get("rp_cond") or "",
+                                 "rp_join": int(ev.get("rp_join") or 0),
+                                 "rp_danmu": ev.get("rp_danmu") or "",
+                                 "rp_follow": int(ev.get("rp_follow") or 0),
+                                 "rp_guard": int(ev.get("rp_guard") or 0),
+                                 "rp_end": int(ev.get("rp_end") or 0),
+                                 "rp_last": int(ev.get("rp_last") or 0)}
                         with self._lock:
-                            self._rp_lots.setdefault(live_key, {})[_lot] = _n
+                            self._rp_lots.setdefault(live_key, {})[_lot] = _meta
                             _pend = self._rp_pending.get(live_key) or {}
                             _wait = _pend.pop(_lot, None)
                         if _wait and _wait[0]:
                             _ev0 = _wait[0]
-                            if "·" not in str(_ev0.get("message") or ""):
-                                _ev0["message"] = "%s · %d人" % (_ev0.get("message") or "红包", _n)
+                            _merge_rp_meta(_ev0, _meta)
                             buf.append(_ev0)
                     return
                 # NEW：看 START 是否已到（START 先到的情况），已到就直接补；没到就存 pending 等 3 秒
-                _n = 0
+                _meta = None
                 with self._lock:
-                    _n = int((self._rp_lots.get(live_key) or {}).get(_lot) or 0)
-                if _n:
-                    if "·" not in str(ev.get("message") or ""):
-                        ev["message"] = "%s · %d人" % (ev.get("message") or "红包", _n)
+                    _meta = (self._rp_lots.get(live_key) or {}).get(_lot)
+                if isinstance(_meta, dict):
+                    _merge_rp_meta(ev, _meta)
                 else:
                     with self._lock:
                         self._rp_pending.setdefault(live_key, {})[_lot or id(ev)] = (ev, time.time())

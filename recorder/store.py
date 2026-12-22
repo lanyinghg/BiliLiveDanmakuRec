@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS events(
     message   TEXT,
     price     REAL DEFAULT 0,
     cnt       INTEGER DEFAULT 1,
-    emoji     TEXT
+    emoji     TEXT,
+    extra     TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ev_live ON events(live_key, ts);
 CREATE INDEX IF NOT EXISTS idx_ev_uid ON events(uid, ts);
@@ -86,6 +87,9 @@ class Store:
         cols = {r[1] for r in self.con.execute("PRAGMA table_info(events)")}
         if "emoji" not in cols:
             self.con.execute("ALTER TABLE events ADD COLUMN emoji TEXT")
+        # 老库补列（附加信息 JSON）：红包事件存类型/人数/条件等结构化字段（2026-12-22）
+        if "extra" not in cols:
+            self.con.execute("ALTER TABLE events ADD COLUMN extra TEXT")
         # 老库补列（场次来源：关注/寻播）
         cols = {r[1] for r in self.con.execute("PRAGMA table_info(sessions)")}
         if "source" not in cols:
@@ -430,14 +434,24 @@ class Store:
                     continue
                 exist.add(k)
                 # 入库仍写原始毫秒 ts（时间轴精度不丢），只有指纹用秒级去重。
+                _extra = e.get("extra")
+                _extra_s = ""
+                if isinstance(_extra, dict) and _extra:
+                    import json as _json
+                    try:
+                        _extra_s = _json.dumps(_extra, ensure_ascii=False, separators=(",", ":"))
+                    except Exception:
+                        _extra_s = ""
+                elif isinstance(_extra, str):
+                    _extra_s = _extra
                 rows.append((live_key, int(e["ts"]), k[1], k[2], k[3],
                              k[4], e.get("price") or 0.0, e.get("count") or 1,
-                             e.get("emoji") or ""))
+                             e.get("emoji") or "", _extra_s))
             if not rows:
                 return 0
             self.con.executemany(
-                "INSERT INTO events(live_key, ts, type, uid, uname, message, price, cnt, emoji) "
-                "VALUES(?,?,?,?,?,?,?,?,?)", rows)
+                "INSERT INTO events(live_key, ts, type, uid, uname, message, price, cnt, emoji, extra) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)", rows)
             self.con.execute(
                 "UPDATE sessions SET event_count=event_count+? WHERE live_key=?",
                 (len(rows), live_key))

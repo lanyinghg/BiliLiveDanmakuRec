@@ -1787,6 +1787,12 @@ function evRow(r){
   if(r.type === 4) ms.textContent = '进入了直播间';
   else fillMessage(ms, r);
   row.appendChild(ms);
+  if(r.type === 14 && r.extra && typeof r.extra === 'object' && r.extra.rp_cond){
+    const cd = el('span','shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-rose-500/10 text-rose-600 dark:text-rose-400');
+    cd.textContent = '条件：' + r.extra.rp_cond;
+    cd.title = '红包信息：' + JSON.stringify(r.extra);
+    row.appendChild(cd);
+  }
   if(r.type !== 4) row.appendChild(priceCell(r));
   return row;
 }
@@ -4075,6 +4081,12 @@ function actRow(r, inGroup){
     const m = el('span','msg');
     fillMessage(m, r);
     line.appendChild(m);
+    if(r.type === 14 && r.extra && typeof r.extra === 'object' && r.extra.rp_cond){
+      const cd = el('span','shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-rose-500/10 text-rose-600 dark:text-rose-400');
+      cd.textContent = '条件：' + r.extra.rp_cond;
+      cd.title = '红包信息：' + JSON.stringify(r.extra);
+      line.appendChild(cd);
+    }
     const pc = priceCell(r, 'price');
     if(pc.textContent) line.appendChild(pc);
   }
@@ -5708,6 +5720,16 @@ function mkRecLiveRow(x){
     m.textContent = raw;
   }
   row.appendChild(m);
+  // 红包（type=14）：显示条件（extra.rp_cond），鼠标悬停看完整信息（类型/价值/人数/条件）
+  if(x.type === 14){
+    const ex = (x.extra && typeof x.extra === 'object') ? x.extra : null;
+    if(ex && ex.rp_cond){
+      const cd = el('span','shrink-0 rounded px-1.5 py-0.5 text-[10px] bg-rose-500/10 text-rose-600 dark:text-rose-400');
+      cd.textContent = '条件：' + ex.rp_cond;
+      cd.title = '红包信息：' + JSON.stringify(ex, null, 0);
+      row.appendChild(cd);
+    }
+  }
   if(x.price) row.appendChild(el('span','shrink-0 text-[11px] text-amber-600 dark:text-amber-400','¥' + Number(x.price).toFixed(2)));
   return row;
 }

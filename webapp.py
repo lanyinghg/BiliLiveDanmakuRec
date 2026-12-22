@@ -2447,19 +2447,28 @@ class RecDb:
                 f"SELECT count(*) FROM events e JOIN sessions s ON s.live_key=e.live_key "
                 f"WHERE {where}", tuple(args)).fetchone()[0]
             _dir = "ASC" if str(order or "").lower() == "asc" else "DESC"
+            _has_extra = "extra" in {x[1] for x in con.execute("PRAGMA table_info(events)")}
             cur = con.execute(
                 "SELECT e.ts, e.type, e.uid, e.uname, e.message, e.price, e.cnt, e.emoji, "
-                "s.uid, s.uname, s.title, e.live_key "
+                "s.uid, s.uname, s.title, e.live_key" + (", e.extra" if _has_extra else "") + " "
                 "FROM events e JOIN sessions s ON s.live_key = e.live_key "
                 f"WHERE {where} "
                 f"ORDER BY e.ts {_dir} LIMIT ? OFFSET ?",
                 tuple(args) + (int(limit), int(offset)))
-            items = [{
-                "ts": r[0], "type": r[1], "uid": r[2], "uname": r[3],
-                "message": r[4], "price": r[5], "count": r[6], "emoji": r[7] or "",
-                "channel": r[8], "channel_uid": r[8], "channel_name": r[9], "title": r[10],
-                "live_key": r[11], "from_recorder": True,
-            } for r in cur.fetchall()]
+            items = []
+            for r in cur.fetchall():
+                it = {
+                    "ts": r[0], "type": r[1], "uid": r[2], "uname": r[3],
+                    "message": r[4], "price": r[5], "count": r[6], "emoji": r[7] or "",
+                    "channel": r[8], "channel_uid": r[8], "channel_name": r[9], "title": r[10],
+                    "live_key": r[11], "from_recorder": True,
+                }
+                if _has_extra and len(r) > 12 and r[12]:
+                    try:
+                        it["extra"] = json.loads(r[12])
+                    except Exception:
+                        pass
+                items.append(it)
         except Exception:
             return {"total": 0, "items": []}
         finally:
@@ -3878,14 +3887,24 @@ class RecorderManager:
                 return None
             total = con.execute("SELECT count(*) FROM events WHERE live_key=?",
                                 (live_key,)).fetchone()[0]
+            # extra 列（红包的结构化信息）可能不存在于极老库：先看列
+            _has_extra = "extra" in {x[1] for x in con.execute("PRAGMA table_info(events)")}
+            _sel_extra = ", extra" if _has_extra else ", ''"
             cur = con.execute(
-                "SELECT ts, type, uid, uname, message, price, cnt, emoji FROM events "
-                "WHERE live_key=? ORDER BY ts DESC LIMIT ? OFFSET ?",
+                "SELECT ts, type, uid, uname, message, price, cnt, emoji" + _sel_extra +
+                " FROM events WHERE live_key=? ORDER BY ts DESC LIMIT ? OFFSET ?",
                 (live_key, int(limit), int(offset)))
-            items = [{"ts": r[0], "type": r[1], "uid": r[2], "uname": r[3],
+            items = []
+            for r in cur.fetchall():
+                it = {"ts": r[0], "type": r[1], "uid": r[2], "uname": r[3],
                       "message": r[4], "price": r[5], "count": r[6],
                       "emoji": r[7] or ""}
-                     for r in cur.fetchall()]
+                if _has_extra and r[8]:
+                    try:
+                        it["extra"] = json.loads(r[8])
+                    except Exception:
+                        pass
+                items.append(it)
             stats = con.execute(
                 "SELECT sum(CASE WHEN type=0 THEN 1 ELSE 0 END), "
                 "sum(CASE WHEN type IN (1,2,3) THEN coalesce(price,0) ELSE 0 END), "

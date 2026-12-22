@@ -296,6 +296,10 @@ def normalize(cmd: str, d: dict, recv_ms: int) -> dict | None:
             "price": round(gold / 1000.0, 2),
             "count": int(_num(data.get("num"), 1)),
             "rp_type": rp_type, "lot_id": int(_num(data.get("lot_id"))),
+            # 结构化附加信息（events.extra，JSON）；人数/条件由 monitor 合并 START 后补齐
+            "extra": {"rp_type": rp_type, "rp_type_name": name,
+                      "rp_price": round(gold / 1000.0, 2),
+                      "rp_lot": int(_num(data.get("lot_id")))},
         }
     if cmd in ("POPULARITY_RED_POCKET_START", "POPULARITY_RED_POCKET_V2_START"):
         # 红包开始广播：带份数（awards[].num = 能被抢的份数，实测 2元/20人）。
@@ -311,13 +315,32 @@ def normalize(cmd: str, d: dict, recv_ms: int) -> dict | None:
             if num:
                 break
         rp_type = int(_num(data.get("rp_type")))
+        name = {0: "礼物红包", 3: "电池红包"}.get(rp_type) or "红包"
         ts_s = _num(data.get("start_time")) or _num(data.get("current_time"))
+        # 参与条件：danmu 非空 = 发弹幕参与；need_follow = 需关注；rp_guard_info 非空 = 需大航海；
+        # join_requirement 原值存档（语义未公开，实测 2 = 无额外条件、1 的例子带口令弹幕）。
+        _danmu = str(data.get("danmu") or "")
+        _need_follow = bool(data.get("need_follow"))
+        _guard = data.get("rp_guard_info")
+        _cond = []
+        if _danmu:
+            _cond.append("发弹幕：" + _danmu)
+        if _need_follow:
+            _cond.append("关注主播")
+        if _guard:
+            _cond.append("需大航海")
+        _join = int(_num(data.get("join_requirement")))
+        _cond_txt = "；".join(_cond) if _cond else "无（直接参与）"
         return {
             "type": 14, "ts": int(ts_s * 1000) if ts_s else recv_ms,
             "uid": int(_num(data.get("sender_uid"))), "uname": data.get("sender_name") or "",
             "message": "", "price": round(_num(data.get("total_price")) / 1000.0, 2),
             "count": num, "_rp_start": 1,
             "rp_type": rp_type, "lot_id": int(_num(data.get("lot_id"))), "rp_num": num,
+            "rp_cond": _cond_txt, "rp_join": _join,
+            "rp_danmu": _danmu, "rp_follow": 1 if _need_follow else 0,
+            "rp_guard": 1 if _guard else 0,
+            "rp_end": int(_num(data.get("end_time"))), "rp_last": int(_num(data.get("last_time"))),
         }
     if cmd == "INTERACT_WORD":
         data = d.get("data") or {}

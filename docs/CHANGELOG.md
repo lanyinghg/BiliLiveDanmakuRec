@@ -90,6 +90,15 @@
   - 实测（抓包数据按真实顺序回放）：`电池红包 · 20人 2.0`，store 去重后入库 1 条。
   - 注意：本次抓包中「礼物红包」只抓到 `_NEW` 两条，**没有 START**（份数 15 没出现在数据里）——需再发一次礼物红包确认它的份数走哪条 cmd。
 
+- 2026-12-22 红包结构化字段（用户要求：类型/价值/人数/发送人/时间/条件）：
+  - 事件仍为 `type=14`，内容：`ts`（时间）、`uid/uname`（发送人）、`price`（价值 ¥）、`message`（类型+人数，如「电池红包 · 20人」）。
+  - `events` 表新增 `extra TEXT`（JSON）列（老库自动 `ALTER TABLE`），存红包结构化信息：`rp_type`（0 礼物红包 / 3 电池红包；其它值暂命名 `红包`）、`rp_type_name`、`rp_price`、`rp_num`（人数=START.awards[].num）、`rp_cond`（可读条件，如「发弹幕：xxx」「关注主播」「需大航海」「无（直接参与）」）、`rp_join`（join_requirement 原值）、`rp_danmu`、`rp_follow`、`rp_guard`、`rp_end`、`rp_last`、`rp_lot`。
+  - `proto.normalize()`：NEW 事件带 `extra`；START 事件带 `rp_cond/rp_join/rp_danmu/rp_follow/rp_guard/rp_end/rp_last/rp_num`（monitor 用 `lot_id` 合并进 NEW 的 message+extra）。
+  - `monitor._merge_rp_meta()`：统一合并 helper。
+  - `archive_recorder.py`：events.parquet / records.extra.jsonl(.gz) 新增 `extra` 列（旧归档无该列为空）。索引层 `build_index.py` 的 EVENT_COLS 暂未带 extra（可后续补）。
+  - `webapp.py`：`session_detail`（录制场次页）与 `RECDB.user_events`（用户页未归档场次）返回 `extra`（老库无列时自动跳过，兼容）。
+  - 前端：录制场次页 `mkRecLiveRow`、用户页 `actRow`、归档场次页 `evRow` 对 type=14 且带 `extra.rp_cond` 的行显示「条件：…」小徽标（悬停看完整 extra JSON）。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：

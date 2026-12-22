@@ -42,7 +42,7 @@ TITLE_FALLBACK = "录制场次"
 
 EVENT_COLS_SQL = {"ts": "BIGINT", "type": "SMALLINT", "uid": "BIGINT", "uname": "VARCHAR",
                   "message": "VARCHAR", "price": "DOUBLE", "count": "INTEGER",
-                  "emoji": "VARCHAR", "payloadKind": "SMALLINT"}
+                  "emoji": "VARCHAR", "payloadKind": "SMALLINT", "extra": "VARCHAR"}
 
 
 def _sq(v) -> str:
@@ -82,6 +82,7 @@ def write_new_format(folder: str, rows: list[dict], *, live_key, live_id, channe
                     "message": o.get("message") or "", "price": float(o.get("price") or 0),
                     "count": int(o.get("count") or 1), "emoji": o.get("emoji") or "",
                     "payloadKind": int(o.get("payloadKind") or 0),
+                    "extra": o.get("extra") if isinstance(o.get("extra"), str) else (json.dumps(o.get("extra"), ensure_ascii=False, separators=(",", ":")) if o.get("extra") else ""),
                 }, ensure_ascii=False, separators=(",", ":")) + "\n")
         os.replace(gz + ".part", gz)
 
@@ -98,7 +99,7 @@ def write_new_format(folder: str, rows: list[dict], *, live_key, live_id, channe
         ])
         sel = (f"select ts, type, uid, uname, message, coalesce(price,0) price, "
                f"coalesce(\"count\",1) cnt, coalesce(emoji,'') emoji, "
-               f"coalesce(payloadKind,0) payload_kind, {meta} "
+               f"coalesce(payloadKind,0) payload_kind, coalesce(extra,'') extra, {meta} "
                f"from read_json(?, format='newline_delimited', columns={EVENT_COLS_SQL})")
         tmp_pq = pq + ".new.parquet"
         con = duckdb.connect()
@@ -534,6 +535,8 @@ def main(argv=None) -> int:
                     "price": e["price"] or 0,
                     # emoji 是表情图床地址，录制库有、以前归档时漏写，导致归档表情只剩文字
                     "emoji": e["emoji"] or "",
+                    # extra：红包等事件的结构化附加信息（JSON 文本，老数据为空）
+                    "extra": (e["extra"] or "") if "extra" in e.keys() else "",
                 }, ensure_ascii=False) + "\n")
         written_events += len(ev)
 
@@ -597,6 +600,7 @@ def main(argv=None) -> int:
             "message": e["message"], "price": e["price"],
             "count": (e["cnt"] or 1) if "cnt" in e.keys() else 1,
             "emoji": e["emoji"] if "emoji" in e.keys() else "", "payloadKind": 0,
+            "extra": (e["extra"] or "") if "extra" in e.keys() else "",
         } for e in ev]
         ok, info = write_new_format(
             folder, conv_rows, live_key=_live_key(p["live_id"]), live_id=p["live_id"],
