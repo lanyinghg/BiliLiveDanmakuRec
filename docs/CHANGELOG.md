@@ -117,6 +117,8 @@
   - 用户页（#/user/<uid>）新增「红包」窗口（与盲盒并列）：`GET /api/user/<uid>/redpacket` → summary{count,amount,sessions,people,by_type[]} + 最近发红包的场次；走 `idx_ev_uid(uid, ts)`，实测 6~30ms。前端 `loadUserRedpacket()`。
   - 实测：`/api/redpacket` 0.12s（近10分钟 count=1）、`/api/user/22366346/redpacket` 0.03s（2 次 ¥4.0 礼物红包 1 场）。
 
+- 2026-12-22 汇总：红包（type=14）功能已收拢为专题文档 **`docs/07-红包事件与统计.md`**（cmd、rp_type 映射、extra 字段、探针用法、统计页/用户窗口接口、已知边界）；UPDATE_LOG 新增 1.0.3 行。
+
 ## 2026-12-20 发布 1.0.2：数据库页面（查询/用户页）优化 + 更换 app 版历史弹幕接口
 
 - 本版合并了 2026-12-20 这批改动（详细过程见下方各节）：
