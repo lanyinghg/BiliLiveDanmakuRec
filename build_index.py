@@ -358,22 +358,52 @@ def prune_staging(idx_dir: str, keep: str = "", max_age_sec: int = 6 * 3600) -> 
 _PENDING_DROPS: list[str] = []
 
 
-def flush_drops() -> int:
-    """把本轮合并出来的旧分片统一改名（.dropped，不再被 *.parquet 视图读到）。
+def _drop_later(path: str) -> None:
+    """把一个文件移出 *.parquet 视图：立即改名 .dropped。
 
-    必须等所有查询结束再改名：duckdb 在同一连接里会缓存 glob 结果，
-    边合并边改名会让后面的 count 报 “Cannot open file ...”。
+    2026-12-22 的重复事故里，_PENDING_DROPS 攒到 flush_drops()（脚本结尾）才改名；
+    索引进程在合并后、flush_drops 前被杀（或同一连接里 glob 缓存没刷新），
+    新写的 part-<stamp>-json.parquet 就永久留在分区里，v_events 行数翻倍。
+    现在先改 .dropped，被占用改名失败（Windows 共享冲突）就退回落队，结尾再试。
+    """
+    try:
+        if os.path.exists(path):
+            os.replace(path, path + ".dropped")
+            return
+    except OSError:
+        pass
+    _PENDING_DROPS.append(path)
+
+
+def flush_drops() -> int:
+    """把本轮没改成的旧分片再试一次（.dropped，不再被 *.parquet 视图读到）。
+
+    正常路径在 _drop_later() 已经改掉了，这里只是兜底：dup 被占用的文件
+    如果始终改不掉，调用方要把它当「分区仍是多文件」处理（见 audit_partitions）。
     """
     n = 0
-    for f in _PENDING_DROPS:
+    for f in list(_PENDING_DROPS):
         try:
             if os.path.exists(f):
-                os.rename(f, f + ".dropped")
+                os.replace(f, f + ".dropped")
                 n += 1
         except OSError:
-            pass
+            continue
     _PENDING_DROPS.clear()
     return n
+
+
+def audit_partitions(events_dir: str) -> list[tuple[str, int]]:
+    """自检：列出所有 *.parquet 文件数 > 1 的分区（视图会重复读）。"""
+    import glob as _g
+    bad = []
+    for d in sorted(_g.glob(os.path.join(events_dir, "channel=*", "year=*"))):
+        if not os.path.isdir(d):
+            continue
+        n = len(_g.glob(os.path.join(d, "*.parquet")))
+        if n > 1:
+            bad.append((d, n))
+    return bad
 
 
 def consolidate_partition(con, part_dir: str, affected=(), new_files=(),
@@ -382,6 +412,9 @@ def consolidate_partition(con, part_dir: str, affected=(), new_files=(),
 
     affected  = 本次重新索引到的 live_key（旧文件里这些行要剔掉，避免重复）
     new_files = 本次刚写出的文件（原样保留，不受 affected 过滤）
+
+    affected 为空时（--consolidate 清理存量），把分区内全部旧文件按
+    (uid,ts,live_key,type,message,seq) 去重合并，保住新数据也不翻倍。
     """
     import glob as _g
     files = sorted(_g.glob(os.path.join(part_dir, "*.parquet")))
@@ -407,7 +440,27 @@ def consolidate_partition(con, part_dir: str, affected=(), new_files=(),
         except Exception:
             pass
     if news_l and not keys:
+        # 新批次没写出任何受影响场次：旧数据原样保留，但这次新写的空文件必须移出
+        # 视图 —— 否则它会和 part-000 并存，虽然内容为空也占一次 glob/读取，
+        # 且下次再合并时它的 mtime 还是旧的，排查时误以为是有效分片。
+        for f in news_l:
+            if os.path.abspath(f) != os.path.abspath(target):
+                _drop_later(f)
         return False, "新批次 0 条，跳过合并（保留旧数据）"
+
+    # 全分区去重键（同一场写了两份文件时，逐行去重）：只在 affected 为空时兜底
+    # （--consolidate 清理存量、或 news_l 为空的全量合并）。正常增量走 affected
+    # 过滤，不会误删同秒真实连送。
+    dedupe_cols = None
+    if not keys:
+        try:
+            cols = [r[0] for r in con.execute(
+                "DESCRIBE SELECT * FROM read_parquet([" + ",".join(_sq(f) for f in files)
+                + "], union_by_name=true)").fetchall()]
+            if {"uid", "ts", "live_key", "type", "message", "seq"} <= set(cols):
+                dedupe_cols = ["uid", "ts", "live_key", "type", "message", "seq"]
+        except Exception:
+            dedupe_cols = None
 
     parts = []
     if olds:
@@ -418,17 +471,37 @@ def consolidate_partition(con, part_dir: str, affected=(), new_files=(),
     if not parts:
         return False, "无可合并内容"
 
+    body = " UNION ALL ".join(parts)
+    if dedupe_cols:
+        # 去重：同分区重复文件之间只留一行（用 row_number 而不是 DISTINCT，
+        # 因为 parquet 的列类型可能小有差异）。
+        part_expr = "PARTITION BY " + ", ".join(dedupe_cols)
+        body = (f"SELECT * EXCLUDE (_rn) FROM (SELECT *, row_number() OVER ({part_expr}) AS _rn "
+                f"FROM ({body})) WHERE _rn = 1")
+
     tmp = target + ".tmp"
     try:
-        con.execute(f"COPY (SELECT * FROM ({' UNION ALL '.join(parts)}) ORDER BY live_key, ts) "
+        con.execute(f"COPY (SELECT * FROM ({body}) ORDER BY live_key, ts) "
                     f"TO {_sq(tmp)} (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 200000)")
-        os.replace(tmp, target)
+        for _ in range(5):
+            try:
+                os.replace(tmp, target)
+                break
+            except PermissionError:
+                time.sleep(0.3)
+        else:
+            raise PermissionError("target 被占用，重试 5 次仍失败")
     except Exception as e:
         try:
             if os.path.exists(tmp):
                 os.remove(tmp)
         except OSError:
             pass
+        # 合并失败：这次新写的分片如果留在 *.parquet 里就会和 part-000 重复，
+        # 立即把它移出视图（哪怕 target 是旧的，至少不翻倍）。
+        for f in list(files):
+            if os.path.abspath(f) != os.path.abspath(target):
+                _drop_later(f)
         return False, f"{type(e).__name__}: {str(e)[:80]}"
     # 合并完把旧分片「移出视图」而不是删除：
     #   ① 删除是这套系统里最容易失败的操作（被占用、被安全策略拦，一次删多了还会中断整个进程）
@@ -439,7 +512,7 @@ def consolidate_partition(con, part_dir: str, affected=(), new_files=(),
     for f in files:
         if os.path.abspath(f) == os.path.abspath(target):
             continue
-        _PENDING_DROPS.append(f)
+        _drop_later(f)
         gone += 1
     return True, f"合并 {len(files)}→1，清理 {gone}"
 
@@ -461,8 +534,9 @@ def consolidate_all(con, events_dir: str, apply: bool) -> int:
             ok += 1
         if i % 100 == 0:
             log(f"  {i}/{len(multi)}")
-    log(f"合并完成：{ok} 个分区")
+    log(f"合并完成（旧分片已改名 .dropped）：{ok} 个分区")
     return 0
+
 
 
 def _acquire_index_lock(idx_dir: str) -> bool:
@@ -812,6 +886,8 @@ def main(argv=None) -> int:
                 if _ch and "清理 0" in str(_msg) and not str(_msg).startswith("合并 1→1"):
                     log(f"  ! {os.path.basename(part_dir)} 旧分片没删掉（{_msg}），"
                         f"索引会重复，请手动清理或跑 --consolidate")
+                if not _ch and "已是单文件" not in str(_msg):
+                    log(f"  ! 分区合并失败 {part_dir}: {_msg}")
             except Exception as _e:
                 log(f"  ! 分区合并失败 {part_dir}: {type(_e).__name__}: {_e}")
             pcon.close()
@@ -918,6 +994,15 @@ def main(argv=None) -> int:
     _dn = flush_drops()
     if _dn:
         log(f"  合并出的旧分片已移出视图 {_dn:,} 个（.dropped，可用 cleanup 脚本回收）")
+    # 自检：视图 glob 的是 *.parquet，一个分区里多于一个文件 = 同一场事件会被读两遍。
+    # 2026-12-22 实测 901 个 part-*-json.parquet 与 part-000 100% 重叠、v_events 放大 0.5%。
+    # 这里只报警不自动处理（合并/改名需要单独确认），别让重复悄悄留在库里。
+    _bad = audit_partitions(events_dir)
+    if _bad:
+        log(f"  ! 自检：{len(_bad):,} 个分区仍是多文件（v_events 会重复计数），"
+            f"跑 build_index.py --consolidate --apply 清理")
+        for _d, _n in _bad[:5]:
+            log(f"      {os.path.relpath(_d, events_dir)}：{_n} 个 parquet")
     log(f"索引完成：{n_ev:,} 条事件 / {n_ch:,} 个频道 / {n_s:,} 场，耗时 {time.time() - t0:.0f}s")
     log(f"索引目录：{idx}")
     return 0

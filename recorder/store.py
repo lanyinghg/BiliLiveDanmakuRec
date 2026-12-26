@@ -329,18 +329,21 @@ class Store:
                 (since,)).fetchall()]
 
 
-    def close_session(self, live_key: str) -> None:
+    def close_session(self, live_key: str, ended_at: int | None = None) -> None:
         """下播收尾：单场 recording → closed。
 
         ⚠️ 这个方法此前一直被 monitor._stop_room 调用却从未实现，
         导致所有下播场次永远停在 recording（收尾失败、归档不触发、
         「正在录制」列表越积越多）。2026-12-03 补上。
+
+        ended_at：毫秒时间戳；不传 = 当前时间。显式传值用于「兜底收尾残留场次」
+        时按最后事件时间（+120s）写回，而不是收尾那一刻的时间。
         """
         with self._lock:
             self.con.execute(
                 "UPDATE sessions SET status='closed', ended_at=? "
                 "WHERE live_key=? AND status='recording'",
-                (int(time.time() * 1000), live_key))
+                (int(ended_at) if ended_at else int(time.time() * 1000), live_key))
             self.con.commit()
 
     def merge_duplicates(self) -> int:

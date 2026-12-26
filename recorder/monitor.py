@@ -211,6 +211,8 @@ class Monitor:
         # 每个房间上次尝试建连的时间：对齐现在每 2 秒跑一次，开不起来的房间
         # （房间不存在 / 无权限）不能每轮都试，给它 10 秒冷却，避免日志和接口被打爆
         self._start_try: dict[int, float] = {}
+        # _live 里线程已退出但条目还在的房间：room_id -> 第一次发现的时间
+        self._dead_since: dict[int, float] = {}
 
         # ---- 主动寻播（discover）----
         # 正在录制数 < discover_below 时，从 B 站首页推荐/排行榜找新直播间录制，
@@ -280,6 +282,12 @@ class Monitor:
         self._live: dict[int, dict] = {}          # room_id -> 录制状态
         self._missing: dict[int, int] = {}        # room_id -> 连续几轮不在在播列表
         self._pending_stop: dict[int, tuple] = {}  # room_id -> (state, reason) 等复查
+        # 单房间收尾锁：下播复查定时器、_stop_room、网页停录可能同时收尾同一个房间，
+        # 两路并发写库/归档会撞锁或重复归档；同一房间的 finalize 串行。
+        self._stop_locks: dict[int, threading.Lock] = {}
+        # 兜底收尾（reap）：上次运行时间 + 本轮已处理过的 live_key
+        self._reap_since: float = 0.0
+        self._reaped_keys: set[str] = set()
         self._last_event: dict[str, float] = {}    # live_key -> 最后一次收到事件的时间
         # room_id -> 实时/历史弹幕链路状态（由 RoomRecorder.on_state 更新，写进 recorder_state.json）
         self._room_feed: dict[int, dict] = {}
@@ -1544,6 +1552,25 @@ class Monitor:
         with self._lock:
             _old = self._live.get(room_id)
         if _old:
+            # 录制线程已经退出（异常/被系统掐）但 _live 还留着条目：之前这里当「已在录制中」
+            # 跳过 → 连接没了、数据不涨、下播判定也没有来源，场次永远挂着 REC。
+            # 线程确实死了就清掉登记，让后面的逻辑重新接上同一场（open_session 复用 recording 行）。
+            _th = _old.get("thread")
+            if _th is not None and not _th.is_alive() and not self._stop.is_set():
+                try:
+                    self.log(f"[{room_id}] 发现录制线程已退出（_live 残留登记），清理后重新接入")
+                except Exception:
+                    pass
+                with self._lock:
+                    if self._live.get(room_id) is _old:
+                        self._live.pop(room_id, None)
+                        self._room_feed.pop(room_id, None)
+                try:
+                    _old.get("rec").stop()
+                except Exception:
+                    pass
+                _old = None
+        if _old:
             # 一个房间同一时刻只可能有一场直播。B 站有时会中途刷新 live_time
             # （切流/重连），controller 就会带着新的 server_start 再下发一次开播；
             # 以前只拦「server_start 相同」的情况，于是同一个房间挂了两条 WS、
@@ -1679,6 +1706,17 @@ class Monitor:
             return rid
         return None
 
+    def _safe_confirm_stop(self, room_id: int) -> None:
+        """下播复查定时器入口：Timer 线程里抛的异常会静默死掉（不打日志），
+        2026-12-23 的僵尸 REC 就是这样：复查线程在打印「确认下播」之后、
+        写回 closed 之前断了，没有任何痕迹。这里兜住并记一条，至少能看见。"""
+        try:
+            self._confirm_stop(room_id)
+        except Exception as e:
+            import traceback
+            self.log(f"[下播复查] {room_id} 复查线程异常（本场未收尾）: "
+                     f"{type(e).__name__}: {e} | " + traceback.format_exc()[-500:].replace("\n", " ⏎ "))
+
     def _confirm_stop(self, room_id: int) -> None:
         """断流 60 秒后的复查：真下播才收尾+归档。
 
@@ -1797,7 +1835,7 @@ class Monitor:
                     return
                 self._pending_stop[room_id] = (st, reason)
             self.log(f"[下播复查] {room_id}（{reason}），{RECHECK_SEC} 秒后确认是否真下播")
-            threading.Timer(RECHECK_SEC, self._confirm_stop,
+            threading.Timer(RECHECK_SEC, self._safe_confirm_stop,
                             args=(room_id,)).start()
             return
         with self._lock:
@@ -1816,7 +1854,32 @@ class Monitor:
 
         合成一个方法，是因为「60 秒复查通过」时 state 已经从 _live 摘掉了，
         不能再走一遍 _stop_room（那里 pop 不到会直接 return，场次永远不停）。
+        同一房间的下播复查 / 停录 / 网页停录可能同时走到这里：用单房间锁串行，
+        重复调用时如果库里已经 closed 就直接跳过（不会重复写库/归档）。
         """
+        lock = self._stop_locks.get(room_id)
+        if lock is None:
+            lock = self._stop_locks.setdefault(room_id, threading.Lock())
+        with lock:
+            self._finalize_stop_locked(room_id, st, reason, batch)
+
+    def _finalize_stop_locked(self, room_id: int, st: dict, reason: str, batch: list) -> None:
+        # 同一房间可能被两条路径收尾（下播复查 vs 网页停录/让位）：先看一眼库里状态，
+        # 已经 closed（且不是本次 recording 态）就不再重复写库/归档。
+        try:
+            row = self.store.con.execute(
+                "SELECT status FROM sessions WHERE live_key=?", (st["live_key"],)).fetchone()
+            if row and row[0] != "recording":
+                with self._lock:
+                    self._live.pop(room_id, None)
+                    self._room_feed.pop(room_id, None)
+                try:
+                    st["rec"].stop()
+                except Exception:
+                    pass
+                return
+        except Exception:
+            pass
         # 收尾三步各自兜底：写库失败也绝不能挡住 close_session，
         # 否则场次会永远停在 recording（表现为「下播了还在录」）。
         if batch:
@@ -1867,16 +1930,63 @@ class Monitor:
             except Exception as e:
                 self.log(f"[归档] 触发失败（下次日常维护会补上）: {e}")
 
+    def _reap_dead_threads(self) -> None:
+        """_live 里登记的房间，如果录制线程已经死了（异常退出/被系统掐），
+        以前没人管：_live 有它 → controller 再下发「开播」时 _start_room 看到 _live
+        有它就跳过 → 连接没了、数据不涨、下播判定也等不到数据 → 场次永远挂着 REC。
+        这里持续超过 DEAD_THREAD_GRACE（60 秒，留个重连窗口）就摘掉登记：之后
+        controller 下一轮对齐会重新下发 → _start_room 用原 live_key 重新接入，
+        下播判定/收尾/归档也恢复正常。
+        """
+        now = time.time()
+        with self._lock:
+            items = list(self._live.items())
+        for rid, st in items:
+            th = st.get("thread")
+            try:
+                alive = bool(th is not None and th.is_alive())
+            except Exception:
+                alive = False
+            if alive:
+                self._dead_since.pop(rid, None)
+                continue
+            since = self._dead_since.setdefault(rid, now)
+            if now - since < 60:
+                continue
+            with self._lock:
+                if self._live.get(rid) is not st:
+                    continue
+                self._live.pop(rid, None)
+                self._room_feed.pop(rid, None)
+            self._dead_since.pop(rid, None)
+            try:
+                st["rec"].stop()
+            except Exception:
+                pass
+            self.log(f"[收尾] {rid} 录制线程已退出（{st.get('live_key')}），摘掉登记，"
+                     f"等规则层重新下发接入")
+
     def _reap_orphan_recordings(self) -> None:
         """把库里「status=recording 但 worker 没在录」的残留场次收尾成 closed。
 
-        什么时候会出现：open_session 建了 recording 行，但随后选账号失败/进程被杀/
+        出现原因：open_session 建了 recording 行，但随后选账号失败/进程被杀/
         连接没建起来，_live 里从没登记过它 → 下播判定、_stop_room、归档都碰不到它，
-        它会一直挂在「正在录制」里（2026-12-19 灵溪-X 1931165310_1797615780 就这样
-        僵尸了 13 小时，网页场次页还显示录制中）。
-        只收尾「0 事件 且 started_at 已过 60 秒」的：有事件的场次留给正常流程。
+        它一直挂在「正在录制」里（2026-12-19 灵溪-X 1931165310_1797615780 就这样
+        僵尸了 13 小时；2026-12-23 咲野好叶 / 云崎早_haya 因为下播复查收尾线程断了，
+        同样挂了 4 天 —— 那两场有 435 / 1615 条数据）。
+
+        收哪两类（都要 started_at 已过 60 秒、room_id 不在 worker 的 _live 里）：
+        ① 0 事件的僵尸（上面那种，当时为「不误关有数据的场次」只收这一类）；
+        ② 有事件、但**已经长时间没有新事件**的场次（下播复查收尾没落库的那类）：
+           - 排除 24h 监控房（watch，未开播占位本来就只有 0 条/很久才来一条，
+             它们由 controller 的 watch 逻辑管理，不属于残留）；
+           - 静默时长超过 REAP_QUIET_MAX（默认 30 分钟，cfg.reap_quiet_max_sec 可调）
+             或超过 30 分钟且从进程启动前就没有新事件（「上次运行就静默很久」）；
+           - 收尾前再读一次库里该场 MAX(ts)（worker 缓冲里的条数也算「有数据」），
+             若最近 30 分钟还有事件就跳过，避免把正常录制的场次误关。
         """
-        now_ms = int(time.time() * 1000)
+        now = time.time()
+        now_ms = int(now * 1000)
         try:
             with self._lock:
                 live = set(self._live)
@@ -1884,27 +1994,67 @@ class Monitor:
             live = set()
         try:
             rows = self.store.con.execute(
-                "SELECT live_key, room_id, coalesce(started_at,0), coalesce(event_count,0) "
+                "SELECT live_key, room_id, coalesce(started_at,0), coalesce(event_count,0), "
+                "coalesce(source,''), coalesce(server_start,0) "
                 "FROM sessions WHERE status='recording'").fetchall()
         except Exception:
             return
-        orphan_live_keys = [r[0] for r in rows if int(r[1] or 0) not in live]
-        if not orphan_live_keys:
-            return
-        # 遗留的 recording 可能正处在「刚下发、还没来得及进 _live」的瞬间：等 60s 再判
         recent_cut = now_ms - 60 * 1000
+        try:
+            quiet_max = float((self.cfg or {}).get("reap_quiet_max_sec") or 1800)
+        except (TypeError, ValueError):
+            quiet_max = 1800
         for r in rows:
-            lk, rid, started, evc = r[0], int(r[1] or 0), int(r[2] or 0), int(r[3] or 0)
+            lk, rid, started, evc, src, ss = (r[0], int(r[1] or 0), int(r[2] or 0),
+                                             int(r[3] or 0), str(r[4] or ""), int(r[5] or 0))
             if rid in live:
                 continue
             if started and started > recent_cut and evc == 0:
-                continue
+                continue            # 刚下发、还没来得及进 _live 的瞬间：等 60s 再判
+            if src == "watch":
+                continue            # 24h 监控房：未开播占位 0 条/长时间无事件是正常的
             try:
                 n = self.store.event_count(lk)
             except Exception:
                 n = evc
             if n > 0:
-                continue          # 有数据的场次：交给正常下播/归档流程，不在这里硬关
+                # 有数据的残留：只有「长时间静默」才收尾（下播复查收尾没落库）
+                try:
+                    last_ms = self.store.con.execute(
+                        "SELECT coalesce(MAX(ts),0) FROM events WHERE live_key=?",
+                        (lk,)).fetchone()[0] or 0
+                except Exception:
+                    last_ms = 0
+                if not last_ms:
+                    # 有 event_count 却查不到事件时间：用开录时间兜底
+                    last_ms = started or (ss * 1000) or 0
+                quiet = (now_ms - int(last_ms)) / 1000.0 if last_ms else 0.0
+                # 缓冲区/还没刷盘的最新事件也算（worker 在录的场次早被 live 排除了）
+                if quiet <= 0 or quiet < quiet_max:
+                    continue
+                if lk in self._reaped_keys:
+                    continue
+                try:
+                    self.store.close_session(lk, ended_at=int(last_ms) + 120 * 1000)
+                except TypeError:
+                    # 老签名没有 ended_at 参数：退回只用 close_session（ended_at 用当前时间）
+                    try:
+                        self.store.close_session(lk)
+                    except Exception as e:
+                        self.log(f"[收尾] 残留 recording {lk} 关闭失败: {e}")
+                        continue
+                except Exception as e:
+                    self.log(f"[收尾] 残留 recording {lk} 关闭失败: {e}")
+                    continue
+                self._reaped_keys.add(lk)
+                self.log(f"[收尾] 残留 recording 场次已静默 {quiet/3600:.1f} 小时、worker 未在录，"
+                         f"收尾: {lk}（room {rid}，{n} 条，last={ts2str(int(last_ms)//1000, False)}）")
+                try:
+                    self._archive_one(lk, rid)
+                except Exception as e:
+                    self.log(f"[归档] 残留场次 {lk} 触发失败（下次定期检查补）: {e}")
+                continue
+            # 0 事件的僵尸：直接收（与之前行为一致）
             try:
                 self.store.close_session(lk)
             except Exception as e:
@@ -1912,6 +2062,17 @@ class Monitor:
                 continue
             self.log(f"[收尾] 残留 recording 场次无数据，已收尾: {lk}（room {rid}，"
                      f"worker 未在录，started_at={started}）")
+
+    def _archive_one(self, live_key: str, room_id: int = 0) -> None:
+        """给单个场次触发后台归档（独立进程，--live-key 只处理这一场）。"""
+        archive = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                               "archive_recorder.py")
+        kwargs = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = 0x08000000   # CREATE_NO_WINDOW
+        subprocess.Popen([sys.executable, archive, "--live-key", str(live_key), "--apply"],
+                         cwd=os.path.dirname(archive), **kwargs)
+        self.log(f"[归档] 已触发后台归档 room {room_id}（{live_key}，收尾补归档）")
 
     def _retry_pending_close(self) -> None:
         """补收尾：`close_session` 失败过的场次，隔 30 秒重试一次。
@@ -2311,9 +2472,14 @@ class Monitor:
             if time.time() - last_reap > 300:
                 last_reap = time.time()
                 try:
+                    self._reap_dead_threads()
+                except Exception as e:
+                    self.log(f"[收尾] 线程存活检查异常: {type(e).__name__}: {e}")
+                try:
                     self._reap_orphan_recordings()
-                except Exception:
-                    pass
+                except Exception as e:
+                    # 以前这里 except: pass —— 兜底自己坏了也毫无痕迹
+                    self.log(f"[收尾] 残留场次检查异常: {type(e).__name__}: {e}")
             # 兜底：归档进程失败 / 被系统杀掉时，这里每 10 分钟再补一次
             if time.time() - last_archive_check > 600:
                 last_archive_check = time.time()

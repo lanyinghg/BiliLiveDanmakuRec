@@ -400,6 +400,57 @@ def ensure_name_cols(db_path: str) -> set:
         con.close()
 
 
+# ---------------------------------------------------------------- 单条弹幕删除（墓碑）
+# 2026-12-09（0.7.29）把墓碑摘掉过一次：那时它只有「按内容指纹删一条 = 连同指纹的
+# 重复项一起删」这一个语义，用户嫌删不干净。2026-12-23 用户又要「删除」按钮回来，
+# 这里按最小可用恢复：墓碑按 (live_id, ts, type, uid, message) 存，只用于 /api/live
+# 的读取过滤（不动源文件），删掉一条只影响用户点的那一行在列表里的显示。
+# 新增/删除都写 _deleted_danmaku.json（只增不减），需要时手工清空即可。
+DELETED_PATH = os.path.join(DATA, "_deleted_danmaku.json")
+_DEL_LOCK = threading.Lock()
+
+
+def _del_key(live_id: str, r: dict) -> str:
+    return "|".join([
+        str(live_id),
+        str(int(r.get("ts") or 0)),
+        str(int(r.get("type") or 0)),
+        str(int(r.get("uid") or 0)),
+        (r.get("message") or ""),
+    ])
+
+
+def deleted_map() -> dict:
+    """读墓碑清单（{key: 1}）。文件不存在/损坏都当空，不阻断查询。"""
+    try:
+        with open(DELETED_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def deleted_add(keys: list[str]) -> int:
+    keys = [str(k) for k in keys if k]
+    if not keys:
+        return 0
+    with _DEL_LOCK:
+        d = deleted_map()
+        n = 0
+        for k in keys:
+            if k not in d:
+                d[k] = 1
+                n += 1
+        try:
+            tmp = DELETED_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False)
+            os.replace(tmp, DELETED_PATH)
+        except OSError:
+            pass
+        return n
+
+
 def _former_list(raw) -> list[str]:
     """name_former 列（JSON 数组）→ 干净的曾用名列表。"""
     if not raw:
@@ -7233,6 +7284,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True, "before": before,
                                        "after": after, "removed": gone})
 
+            m = re.match(r"^/api/live/([0-9a-fA-F-]{8,40})/danmaku-delete$", u.path)
+            if m:
+                # 单条弹幕删除（墓碑）：写 _deleted_danmaku.json，/api/live 读取时过滤。
+                # 不改源文件、不改索引；删错了把 _deleted_danmaku.json 里对应项去掉即可恢复。
+                if not self._local_only():
+                    return self.send_json({"error": "只允许本机操作"}, 403)
+                try:
+                    body = self._transfer_body()
+                except Exception as e:
+                    return self.send_json({"ok": False, "error": f"请求体不是 JSON：{e}"}, 400)
+                keys = body.get("keys") or ([body.get("key")] if body.get("key") else [])
+                keys = [str(k) for k in keys if k]
+                if not keys:
+                    return self.send_json({"ok": False, "error": "缺少 keys"}, 400)
+                # key 形如 live_id|ts|type|uid|message；live_id 必须和路由一致
+                lid = m.group(1)
+                keys = [k for k in keys if k.startswith(lid + "|")]
+                if not keys:
+                    return self.send_json({"ok": False, "error": "key 不属于这一场"}, 400)
+                n = deleted_add(keys)
+                return self.send_json({"ok": True, "deleted": n, "keys": len(keys)})
+
             if u.path == "/api/channel/delete":
                 # 删除主播：整频道退场。数据不真删——目录移进 _backups 保存，
                 # 库表/索引里移除；可随时手工搬回去恢复
@@ -8284,11 +8357,12 @@ class Handler(BaseHTTPRequestHandler):
             uid = g("uid").strip()
             types = [int(x) for x in g("types").split(",") if x.strip().isdigit()]
             hide_enter = g("enter", "0") == "0"
-            raw_mode = g("raw") == "1"     # 原始数据视图：不去重，用于人工清理
+            # 2026-12-23：去掉 /api/live 的「自动去重」。之前默认把 type=0 弹幕按
+            # (ts,type,uid,message) 合并成 1 条，结果前端「显示原始数据」点了和没点
+            # 视觉上没区别，用户还以为数据丢了。现在按源数据原样返回（重叠的文件级
+            # 重复已在索引层清理），是否去重交给"去重"按钮（真删行）决定。
+            _dm_tomb = deleted_map()
             out = []
-            # 弹幕去重：历史归档里有「同用户同毫秒同内容」的重复行（源数据问题）。
-            # 只对 type=0 去重；礼物/进场不去重——连击本来就是多条独立消息。
-            seen_dm = {}
             for r in recs:
                 t = r.get("type")
                 if hide_enter and t == 4:
@@ -8300,21 +8374,16 @@ class Handler(BaseHTTPRequestHandler):
                 if kw and kw not in (r.get("message") or "").lower() \
                         and (r.get("message") or "") not in kw_urls:
                     continue
-                if t == 0:
-                    _k = (r.get("ts"), t, r.get("uid"), r.get("message"))
-                    if _k in seen_dm:
-                        seen_dm[_k] += 1
-                        if not raw_mode:
-                            continue          # 普通视图：重复只留第一条
-                    else:
-                        seen_dm[_k] = 1
-                r["_dup"] = seen_dm.get((r.get("ts"), t, r.get("uid"), r.get("message")), 1) if t == 0 else 1
+                # 墓碑：用户手动删过的单条，不再列出（源文件不动，只隐藏）
+                if _dm_tomb.get(_del_key(sess.get("live_id") or "", r)):
+                    continue
                 out.append(r)
             offset, limit = gi("offset", 0), min(gi("limit", 200), 1000)
             order = (g("order", "desc") or "desc").strip().lower()
             # 默认最新在前（desc）：按 ts 显式排序，不依赖源文件的原始顺序
             out.sort(key=lambda r: int(r.get("ts") or 0), reverse=(order != "asc"))
             page = out[offset:offset + limit]
+            _lid = sess.get("live_id") or ""
             return self.send_json({
                 "meta": sess, "total": len(out), "offset": offset,
                 "src": src_used, "srcLabel": DB.SRC_LABELS.get(src_used, src_used),
@@ -8329,7 +8398,7 @@ class Handler(BaseHTTPRequestHandler):
                            "channel": sess.get("channel_uid"),
                            "payloadKind": r.get("payloadKind"),
                            "price": r.get("price") if r.get("type") in (1, 2, 3) else 0,
-                           "dup": r.get("_dup") or 1}
+                           "delKey": _del_key(_lid, r)}
                           for r in page]})
 
         m = re.match(r"^/api/live/([0-9a-fA-F-]{8,40})/cover$", path)

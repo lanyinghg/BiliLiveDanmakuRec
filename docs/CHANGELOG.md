@@ -4,6 +4,14 @@
 > 一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)；Bug 修复与踩坑复盘见 [BUGFIX_LOG.md](./BUGFIX_LOG.md)。
 > 文档中的「CHANGELOG 0.7.x」都指向这里的编号。
 
+- 2026-12-27 僵尸录制场次治理（1.0.4）：① 下播复查定时器改 `_safe_confirm_stop`（线程异常不再静默，写 `[下播复查] … 复查线程异常` 日志）；② `_finalize_stop` 单房间锁 + 库里已 closed 直接跳过（防复查/停录/网页停录多路重复收尾）；③ `_reap_orphan_recordings()` 扩展：worker 未在录、非 24h 监控（`source=watch` 除外）、有事件且静默 > 30 分钟（`config.reap_quiet_max_sec` 可调）的 recording 场次也收尾，`ended_at` 写「最后事件 + 120s」（`store.close_session(..., ended_at=)` 新增参数），收尾后 `archive_recorder.py --live-key … --apply` 单场补归档；④ 新增 `_reap_dead_threads()`（每 5 分钟，`_live` 里录制线程已退出 > 60 秒就摘掉登记，等 controller 重新下发接入）；`_start_room` 开播前也检查 `_live` 残留死线程；⑤ `ws_recorder.run` 顶层异常包裹（线程崩溃不再无声无息）；主循环 reap 异常打日志；⑥ 数据侧：12-23 两场僵尸场次（咲野好叶 `1924022246_1797957601` 435 条、云崎早_haya `27885573_1797947688` 1615 条）手工收尾为 closed 并补归档。需重启录制端生效（已重启，worker 接回 21/21 房间）
+
+- 2026-12-23 去掉 `/api/live` 的自动去重、恢复单条弹幕删除（1.0.4）
+  - 现象（用户报）：「显示原始数据」点了和没点完全一样；每行的「删除」没了。
+  - 原因：12-22 在 `/api/live/<id>` 里默认把 type=0 弹幕按 `(ts,type,uid,message)` 合并成 1 条（`raw=1` 才不合并），前端「显示原始数据」只是切这个开关，视觉上只多了个「重复×N」标记，用户感觉没反应；单条「删除」按钮是 0.7.29（12-09）随墓碑机制一起移除的。
+  - 处理：① `/api/live/<id>` 去掉 seen_dm 自动合并，按源数据原样返回（`raw_mode` 变量保留恒真只为兼容），返回字段删除 `dup`；② `web/app.js` 删 `显示原始数据` 按钮、`evRow` 的重复×N 标记、`liveQuery` 的 `raw` 参数和 `st.rawMode`；③ 恢复单条删除：`webapp.py` 新增 `DELETED_PATH`（`data/_deleted_danmaku.json`）、`_del_key()`、`deleted_map()`/`deleted_add()`、`POST /api/live/<id>/danmaku-delete`（body `{"keys":[delKey...]}`），`/api/live` 读取时按墓碑过滤并给每条返回 `delKey`；`evRow` 右侧加「删除」按钮（写墓碑、从列表消失，源文件不动；删错可去 JSON 去掉对应项恢复）。
+  - 验证：`/api/live/ac843185…?enter=1` total=1426=srcRaw（不再合并）；POST 删一条后 total 243→242；post 后删除测试用 `_deleted_danmaku.json`。`node --check`、`py_compile` 通过；webapp 已重启（新代码生效）。
+
 - 2026-12-20 追加：**发言人框支持填 UID**——输入纯数字时按发言人 uid 精确查（`e.uid = ?`，新增 `uid` 查询参数，贯穿 `/api/search`、`/api/search_count`、`/api/search_danmaku`、`_search_where`/`count_hits_capped`/`search_text`/`search_text_cached_page`），不再拿数字去 `uname ILIKE` 模糊匹配名字；搜索结果页会显示「发言人 uid xxx」标签并可移除。实测 uid-only 查询有结果（例如 uid 3546618687130238 9 条、2132180406 4 条）。之前「只填 uid 搜不到」正是因为 uid 被当名字模糊匹配。
 
 - 2026-12-20 补充修复（用户反馈「loadUserBlind is not defined」「查询的事件显示你咋不改」）：

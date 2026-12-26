@@ -494,6 +494,17 @@ class RoomRecorder:
         # 独立保底补拉：与下面的鉴权/连接主循环解耦。主线程卡在 danmu_info
         # 排队/风控重试时也会持续补历史弹幕，房间不再长期 0 条（2026-12-18）。
         self._start_keepalive()
+        try:
+            self._run_loop()
+        except BaseException as e:
+            # 线程顶层异常以前会静默死掉（daemon 线程没人等它）：_live 里还留着条目，
+            # 但连接没了、事件不再涨，下播判定也等不到数据。至少打出来，能追。
+            import traceback
+            self.log(f"[{self.room_id}] 录制线程异常退出: {type(e).__name__}: {e} | "
+                     + traceback.format_exc()[-600:].replace("\n", " ⏎ "))
+            raise
+
+    def _run_loop(self) -> None:
         backoff = 2
         fail_count = 0
         fail_since = 0.0

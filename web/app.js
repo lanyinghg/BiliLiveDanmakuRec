@@ -1344,7 +1344,7 @@ function sessionCard(s, opt){
 const st = {id:null, tab:'flow', offset:0, page:0, pageSize:300, order:'desc', total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true};
 
 async function pageLive(id){
-  Object.assign(st, {id, tab:'flow', offset:0, page:0, order:'desc', total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true, rawMode:false, src:'auto'});
+  Object.assign(st, {id, tab:'flow', offset:0, page:0, order:'desc', total:0, loading:false, types:[], kw:'', uid:'', hideEnter:true, src:'auto'});
   clear(app);
   app.appendChild(el('div','py-20 text-center text-sm text-muted-foreground','正在解码这一场…'));
 
@@ -1646,17 +1646,6 @@ async function pageLive(id){
   const btnEnter = el('button','h-7 rounded-lg border border-border/60 px-2.5 text-[11px] text-muted-foreground','显示进场');
   btnEnter.onclick = ()=>{ st.hideEnter = !st.hideEnter; btnEnter.textContent = st.hideEnter ? '显示进场' : '隐藏进场'; reload(); };
   right.appendChild(btnEnter);
-  // 原始数据：不去重，把「同用户同毫秒同内容」的重复行全部列出来，方便逐条删除
-  const btnRaw = el('button','h-7 rounded-lg border border-border/60 px-2.5 text-[11px] text-muted-foreground','显示原始数据');
-  btnRaw.title = '不合并重复弹幕，逐条列出（重复项标红），方便确认要不要用「去重」清一遍';
-  btnRaw.onclick = ()=>{
-    st.rawMode = !st.rawMode;
-    btnRaw.textContent = st.rawMode ? '退出原始数据' : '显示原始数据';
-    btnRaw.style.background = st.rawMode ? 'var(--muted)' : '';
-    btnRaw.style.color = st.rawMode ? 'var(--foreground)' : '';
-    reload();
-  };
-  right.appendChild(btnRaw);
   bar.appendChild(right);
   app.appendChild(bar);
 
@@ -1709,7 +1698,6 @@ function liveQuery(){
     if(st.types.includes(4)) p.set('enter','1');
   }
   if(!st.hideEnter) p.set('enter','1');
-  if(st.rawMode) p.set('raw','1');
   if(st.src && st.src !== 'auto') p.set('src', st.src);
   if(st.order === 'asc') p.set('order', 'asc');
   return p;
@@ -1769,12 +1757,6 @@ async function loadPage(){
 
 function evRow(r){
   const row = el('div','evrow' + (r.type === 4 ? ' enter' : ''));
-  // 原始数据模式：标出重复项（同场同用户同毫秒同内容，第 2 条起算重复）
-  if(st.rawMode && r.dup > 1){
-    row.style.background = 'rgba(229,72,77,.10)';
-    row.appendChild(el('span','shrink-0 rounded px-1 text-[10px] font-semibold',
-      '重复×' + r.dup)).style.color = '#e5484d';
-  }
   row.appendChild(el('span','tm', fmtShort(r.ts, (st.meta && st.meta.start_ts) || 0)));
   const tp = el('span','tp', r.typeName || TYPE_NAME[r.type] || '');
   tp.style.color = TYPE_COLOR[r.type] || 'var(--muted-foreground)';
@@ -1794,6 +1776,23 @@ function evRow(r){
     row.appendChild(cd);
   }
   if(r.type !== 4) row.appendChild(priceCell(r));
+  // 单条删除：写墓碑（/api/live/<id>/danmaku-delete），只让这一行从列表里消失，
+  // 不改源文件。删错了把 data/_deleted_danmaku.json 里对应项去掉就能恢复。
+  if(r.delKey){
+    const db = el('button','shrink-0 ml-auto rounded border border-border/50 px-1.5 py-0 text-[10px] text-muted-foreground hover:text-destructive hover:border-destructive/40','删除');
+    db.title = '从列表里删掉这一条（写墓碑，不改源文件；删错可去 data/_deleted_danmaku.json 恢复）';
+    db.onclick = async (ev)=>{
+      ev.stopPropagation();
+      if(!window.confirm('删掉这一条？\n\n' + (r.uname || '') + '：' + (r.message || r.typeName || '') ) ) return;
+      db.disabled = true; db.textContent = '…';
+      try{
+        const res = await api(`/api/live/${st.id}/danmaku-delete`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({keys:[r.delKey]})});
+        if(res && res.ok){ row.remove(); }
+        else { alert('删除失败：' + ((res && res.error) || '未知错误')); db.disabled = false; db.textContent = '删除'; }
+      }catch(e){ alert('删除失败：' + (e.message || e)); db.disabled = false; db.textContent = '删除'; }
+    };
+    row.appendChild(db);
+  }
   return row;
 }
 
