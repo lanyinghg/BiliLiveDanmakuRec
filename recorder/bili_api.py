@@ -49,12 +49,25 @@ APP_HISTORY_API = "https://api.live.bilibili.com/xlive/app-room/v1/dM/gethistory
 APP_HISTORY_UA = "bili/9.14.0 (Android)"
 APP_HISTORY_STATISTICS = '{"appId":1,"platform":3,"version":"9.14.0","abtest":""}'
 # 实 测（2026-12-20）：不带 access_key 的请求时灵时不灵（同一房间连续 8 次里可能 0 条），
-# 带上一个 access_key 后连续 8 次全部 50 条。它不校验 sign（带不带、乱填都 code=0），
-# 但会看「有没有 access_key」——所以请求里固定带一个（用户提供的那个）。
-APP_HISTORY_ACCESS_KEY = ("947a5d85fbb804b560006ea7fc08e8c2CjDRci5fQaL8fP4dkga9GlFWE-"
-                          "NaBrMOHZeGkrd0gqUwo4XyWQi7l25w-K-ishFLq1ASVnJabHUzSjFCVHpVdGZzVUpna1lJ"
-                          "cXFPNVVnQ1l3bDZ1dnhVTWxlSkp1VWNUcFNmdmd6OWNLMXdmODhhcmZFdmtxSmJCMUN3Q"
-                          "WNlckdYcDdYVmMtS3VnIIEC")
+# 带上一个 access_key 后连续 8 次全部 50 条。它不校验 sign（带不带、乱填都 code=0）。
+#
+# 2026-12-27 排查：12-23 18:04 之后 app 版 gethistory 长期返回 code=0 但 room=[]（0 条），
+# 于是每次都降级 web 版 10 条。该接口会「开窗/关窗」式限流：窗口内同一请求连续 50 条，
+# 关窗后不管带不带 sign、换不换 access_key 都返回空（code=0/room=[]）；与 access_key 无关
+# （新旧 AK 都在窗口内能拿 50）。轮换多个 AK 只是增加命中窗口的机会，不能根治。
+# 保留第二个 AK（用户 2026-12-27 提供）。
+APP_HISTORY_ACCESS_KEYS = [
+    ("947a5d85fbb804b560006ea7fc08e8c2CjDRci5fQaL8fP4dkga9GlFWE-"
+     "NaBrMOHZeGkrd0gqUwo4XyWQi7l25w-K-ishFLq1ASVnJabHUzSjFCVHpVdGZzVUpna1lJ"
+     "cXFPNVVnQ1l3bDZ1dnhVTWxlSkp1VWNUcFNmdmd6OWNLMXdmODhhcmZFdmtxSmJCMUN3Q"
+     "WNlckdYcDdYVmMtS3VnIIEC"),
+    # 2026-12-27 用户提供
+    ("d7cac957ddf6ac6229b07a4ad51f7ac2CjAuVH-52bggznnwUAb1rphvsg04RdmEa8SJNChzN47zMir4AJ6"
+     "cfnxrfPRm7tdppIISVl9IaEdzcERjUWljMlB3dXl1ZjNVSHMzejFXTVZSMWpGaHg2ZS11VjktUl85SUFX"
+     "c1ItZUd6NzhYMGQ2S1hFM2NPTm5lcV8tR29EYXc1cndRSU4za0pRIIEC"),
+]
+# 兼容旧引用（单 AK）
+APP_HISTORY_ACCESS_KEY = APP_HISTORY_ACCESS_KEYS[0]
 # 分区页（真实列表接口的入口页）：HTML 里嵌着 Gaia 签发的 w_webid JWT
 AREA_PAGE = "https://live.bilibili.com/p/eden/area-tags"
 AREA_LIST_V2 = "https://api.live.bilibili.com/xlive/web-interface/v1/second/getList"
@@ -515,15 +528,24 @@ class BiliApi:
             raise RuntimeError("getConf 返回缺 token/hosts")
         return token, hosts
 
-    def _app_history_once(self, room_id: int) -> list[dict]:
+    @staticmethod
+    def _app_history_aks() -> list[str]:
+        """候选 access_key 列表（去重、非空）。成功过的排前面（调用方会调整顺序）。"""
+        out = []
+        for k in APP_HISTORY_ACCESS_KEYS:
+            if k and k not in out:
+                out.append(k)
+        return out
+
+    def _app_history_once(self, room_id: int, access_key: str = "") -> list[dict]:
         """app 版 gethistory 一次请求（单次，不重试；由调用方决定重试/回退）。
 
         返回 (raw_room_list, code)：code != 0 时列表为空。
         参数：只需要 room_id/room_type=0 + 固定的 android 客户端字段；
-        access_key/sign 实测服务端不校验，这里也不带（不带任何用户凭证）。
+        sign 实测服务端不校验；access_key 用候选列表里的（空=调用方没指定，取第一个）。
         """
         params = {
-            "access_key": APP_HISTORY_ACCESS_KEY,
+            "access_key": access_key or APP_HISTORY_ACCESS_KEY,
             "actionKey": "appkey", "appkey": "1d8b6e7d45233436",
             "build": "9140400", "c_locale": "zh-Hans_CN",
             "channel": "oppo_tv.danmaku.bili_20200623", "device": "android",
@@ -588,14 +610,24 @@ class BiliApi:
                 u = (v or {}).get("url") if isinstance(v, dict) else ""
                 if u and name:
                     emo_map[str(name)] = u
+        # 表情弹幕（dm_type=1，app 版 gethistory 带 emoticon.url / emoticon_unique）：
+        # 与 WS 实时解析（proto.normalize 的 emoji/emoji_name）对齐，否则历史补进来的
+        # 表情包会变成一条没有图 URL 的纯文字，前端显示成 [文字名]。
+        emoji = emoji_name = ""
+        emo = x.get("emoticon")
+        if isinstance(emo, dict):
+            emoji = emo.get("url") or ""
+            emoji_name = emo.get("emoticon_unique") or ""
         ev = {
             "type": 0, "ts": ts,
             "uid": int(x.get("uid") or 0),
             "uname": x.get("nickname") or "",
             "message": text,
-            "emoji": "",
+            "emoji": emoji,
             "price": 0.0, "count": 1,
         }
+        if emoji_name:
+            ev["emoji_name"] = emoji_name
         if emo_map:
             ev["emoji_map"] = emo_map
         return ev
@@ -610,18 +642,29 @@ class BiliApi:
         now = time.time()
         today = time.localtime(now)
         # ---- 1) app 版（新）----
-        try:
-            raw, code = self._app_history_once(room_id)
-            if code == 0 and raw:
-                out = []
-                for x in raw:
-                    ev = self._history_item_to_event(x, now, today)
-                    if ev is not None:
-                        out.append(ev)
-                if out:
-                    return out
-        except Exception:
-            pass
+        # 2026-12-27：同一 AK 连发会被服务端临时冷却成空（code=0/room=[]），
+        # 换一个 AK 再试通常立刻能拿到 50；所以候选列表挨个试，拿到非空就返回。
+        # 顺序按上一次成功的那条第 1 个优先，减少无效请求。
+        for _ak in self._app_history_aks():
+            try:
+                raw, code = self._app_history_once(room_id, _ak)
+                if code == 0 and raw:
+                    out = []
+                    for x in raw:
+                        ev = self._history_item_to_event(x, now, today)
+                        if ev is not None:
+                            out.append(ev)
+                    if out:
+                        # 记住成功的 AK：下次优先用它
+                        try:
+                            if _ak in APP_HISTORY_ACCESS_KEYS:
+                                APP_HISTORY_ACCESS_KEYS.insert(0, APP_HISTORY_ACCESS_KEYS.pop(
+                                    APP_HISTORY_ACCESS_KEYS.index(_ak)))
+                        except Exception:
+                            pass
+                        return out
+            except Exception:
+                pass
         # ---- 2) web 版（旧，降级回退）----
         d = self.get(
             f"https://api.live.bilibili.com/xlive/web-room/v1/dM/gethistory"

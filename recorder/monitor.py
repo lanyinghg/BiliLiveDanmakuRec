@@ -1139,6 +1139,16 @@ class Monitor:
                 self.log("[守护] 读不到 controller.py: %s" % e)
                 last_spawn = time.time()
                 continue
+            # 拉起前把「确认已死」的 pidfile 清掉：新实例启动时会读它做单实例检查，
+            # 若 pid 文件里是个刚被杀的旧 pid（OpenProcess 还短暂能查到 / STILL_ACTIVE 竞态），
+            # 新实例会误判「已有 controller 在运行」而立刻 exit(0) → 守护 12 秒后报
+            #「新实例没活过 12 秒」，规则层一直拉不起来（2026-12-27 重启时连续 3 次）。
+            try:
+                if pid and not _pid_alive(pid):
+                    with open(pid_file, "w", encoding="utf-8") as _pf:
+                        _pf.write("0")
+            except Exception:
+                pass
             try:
                 flags = 0
                 if os.name == "nt":

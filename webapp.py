@@ -4071,6 +4071,8 @@ class RecorderManager:
             except Exception:
                 _name = {}
             for _r in rooms:
+                if (_r.get("source") or "") == "watch" and "未开播" in (_r.get("title") or ""):
+                    _r["watch_placeholder"] = True
                 try:
                     _nm = _name.get(int(_r.get("uid") or 0))
                 except (TypeError, ValueError):
@@ -4111,6 +4113,41 @@ class RecorderManager:
                     # 当前录制账号（worker 写进 recorder_state.json 的 room.account）：
                     # 前端据此显示「号: xxx」和账号切换下拉，别漏透传（0.7.95）
                     _r["account"] = _f.get("account") or _r.get("account") or ""
+            except Exception:
+                pass
+            # 24h 常驻监控房：正式直播结束后场次会被收尾成 closed（占位弹幕接在旧场次后面），
+            # 没有 recording 行 → 只查 sessions 的 rooms 会把它漏掉（2026-12-27：两个监控
+            # 目标只显示一个）。这里补上 worker recorder_state 里 source=watch 但不在
+            # rooms 里的房间，前端按「监控中」卡片显示（feed_state=watch 的字段照传）。
+            try:
+                _have_rids = {int(_r.get("room_id") or 0) for _r in rooms}
+                _rs_w = _recorder_state()
+                for _x in ((_rs_w.get("rooms") if isinstance(_rs_w, dict) else None) or []):
+                    try:
+                        _xrid = int(_x.get("room_id") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if _xrid <= 0 or _xrid in _have_rids:
+                        continue
+                    if (_x.get("source") or "") != "watch":
+                        continue
+                    rooms.append({
+                        "live_key": _x.get("live_key") or "",
+                        "room_id": _xrid,
+                        "uid": _x.get("uid") or 0,
+                        "uname": _x.get("uname") or "",
+                        "title": _x.get("title") or "未开播 · 24h 监控",
+                        "events": 0,
+                        "source": "watch",
+                        "area": _x.get("area") or "",
+                        "cover": "",
+                        "feed_state": _x.get("feed_state") or "silent",
+                        "feed_note": _x.get("feed_note") or "",
+                        "feed_at": _x.get("feed_at") or 0,
+                        "account": _x.get("account") or "",
+                        "watch_placeholder": True,
+                    })
+                    _have_rids.add(_xrid)
             except Exception:
                 pass
             st["rooms"] = rooms
@@ -4381,6 +4418,35 @@ def _recorder_watchdog_tick() -> None:
         return
     r = RECORDER.start()
     log(f"[守护] 录制端不在，已拉起：{r}")
+
+
+def _spawn_watchdog() -> None:
+    """独立看门狗进程 watchdog.py：已活着就不重复起。"""
+    wd_pid_file = os.path.join(REC_BASE, "data", "watchdog.pid")
+    try:
+        old = int(open(wd_pid_file, encoding="utf-8").read().strip() or 0)
+    except Exception:
+        old = 0
+    if old and old != os.getpid() and RECORDER._alive(old):
+        return
+    script = os.path.join(HERE, "watchdog.py")
+    if not os.path.exists(script):
+        return
+    flags = 0
+    if os.name == "nt":
+        flags = 0x00000008 | 0x00000200 | 0x08000000
+    env = dict(os.environ)
+    env.setdefault("PYTHONIOENCODING", "utf-8")
+    logf = open(os.path.join(HERE, "data", "_logs", "watchdog.out.log"), "a", encoding="utf-8", errors="replace")
+    try:
+        subprocess.Popen([sys.executable, "-u", script], cwd=HERE,
+                         stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+                         creationflags=flags, close_fds=True, env=env)
+    finally:
+        try:
+            logf.close()
+        except Exception:
+            pass
 
 
 def _recorder_watchdog() -> None:
@@ -9029,6 +9095,13 @@ def main(argv=None) -> int:
             print(f"录制端：启动异常 {e}")
     # 看门狗：录制端万一自己崩了，30 秒内拉回来（用户主动停止时跳过）
     threading.Thread(target=_recorder_watchdog, daemon=True, name="recorder-watchdog").start()
+    # 独立看门狗进程（watchdog.py）：webapp 自己被外部杀掉时也能把网页+录制端拉回来
+    # （2026-12-27 06:53 webapp+worker+controller 被一起杀掉，网页内线程级看门狗也跟着死，
+    #  停了 1 小时没人管）。这里 spawn 一个脱离进程组的 watchdog，没活才起。
+    try:
+        _spawn_watchdog()
+    except Exception as _e:
+        print(f"独立看门狗启动失败：{_e}")
     # 表情历史：新场次一进来就把「名字→图」的变化按记录时间补上
     threading.Thread(target=_emoji_sweep_loop, daemon=True, name="emoji-sweep").start()
 

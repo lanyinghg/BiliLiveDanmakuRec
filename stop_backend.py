@@ -94,7 +94,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
 
     print("=" * 52)
-    print("  停止后台：录制端（worker + controller）+ 网页")
+    print("  停止后台：录制端（worker + controller）+ 网页 + 独立看门狗")
     print("=" * 52)
 
     # 顺序很重要：先停 worker，否则它的守护线程会立刻把 controller 再拉起来
@@ -113,6 +113,12 @@ def main(argv=None) -> int:
         print("  · %d 上没有站点，跳过" % a.port)
     else:
         _kill(web, "网页", a.dry_run)
+
+    # 独立看门狗（watchdog.py）：它会在网页/录制端不在时自动拉起，用户要真的停就得先停它。
+    wd = _read_pid("watchdog.pid")
+    if wd:
+        print("[看门狗] 独立 watchdog")
+        _kill(wd, "watchdog", a.dry_run)
 
     if a.dry_run:
         print("\n（预演结束，未停止任何进程）")

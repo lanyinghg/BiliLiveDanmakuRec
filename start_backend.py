@@ -48,6 +48,59 @@ def _tail(path: str, n: int = 6) -> str:
         return ""
 
 
+def _ensure_watchdog() -> None:
+    """确保独立看门狗（watchdog.py）在跑：它会在网页/录制端被外部杀掉时自动拉起。
+    网页自己启动时也会 spawn；这里兜底（比如网页是别人起的、或已有实例）。"""
+    try:
+        pidf = os.path.join(HERE, "recorder", "data", "watchdog.pid")
+        old = 0
+        try:
+            old = int((open(pidf, encoding="utf-8").read() or "0").strip() or 0)
+        except Exception:
+            old = 0
+        if old > 0 and _pid_alive(old):
+            return
+        script = os.path.join(HERE, "watchdog.py")
+        if not os.path.exists(script):
+            return
+        flags = 0x00000008 | 0x00000200 | 0x08000000 if os.name == "nt" else 0
+        env = dict(os.environ)
+        env.setdefault("PYTHONIOENCODING", "utf-8")
+        logf = open(os.path.join(HERE, "data", "_logs", "watchdog.out.log"), "a", encoding="utf-8", errors="replace")
+        try:
+            subprocess.Popen([sys.executable, "-u", script], cwd=HERE,
+                             stdin=subprocess.DEVNULL, stdout=logf, stderr=subprocess.STDOUT,
+                             creationflags=flags, close_fds=True, env=env)
+        finally:
+            try:
+                logf.close()
+            except Exception:
+                pass
+        print("独立看门狗：已启动（watchdog.py）")
+    except Exception as e:
+        print("独立看门狗启动失败：%s" % e)
+
+
+def _pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return False
+        code = ctypes.c_ulong(0)
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259
+    try:
+        os.kill(int(pid), 0)
+        return True
+    except OSError:
+        return False
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="启动 BiliLiveDanmakuRec 网页（录制端随之启动）")
     ap.add_argument("--port", type=int, default=8787)
@@ -91,6 +144,7 @@ def main(argv=None) -> int:
             print("已启动：网页 http://127.0.0.1:%d（pid %d）" % (a.port, p.pid))
             print("录制端会由网页自动拉起；关掉任何窗口都不影响。")
             print("日志：data/_logs/webapp.out.log、recorder/data/monitor.log")
+            _ensure_watchdog()
             return 0
         if p.poll() is not None:
             break
