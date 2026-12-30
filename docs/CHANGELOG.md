@@ -4,6 +4,10 @@
 > 一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)；Bug 修复与踩坑复盘见 [BUGFIX_LOG.md](./BUGFIX_LOG.md)。
 > 文档中的「CHANGELOG 0.7.x」都指向这里的编号。
 
+- 2026-12-31 01:40 修复归档流水线（1.0.9）：① 归档目录名清洗补 `
+	`（`re.sub(r'[\/:*?"<>|
+	]',...)`）——主播标题带换行时 `os.makedirs` 抛 WinError 123，整个 `--unarchived-only` 归档进程崩在第一个场次（12-28 起 1384 场未归档的根因）；② 封面兜底请求改「子线程 + 总时限 8 秒」——之前在 -412 风控域名上 `op.open` 卡死，第一场（无 cover_url）卡住导致 1396 场归档一动不动；③ 归档锁判活 Windows 改 OpenProcess（`os.kill(pid,0)` 不可靠，死进程锁 15 分钟才被接管）；修完后手动 `--unarchived-only --apply` 一轮归档 1402 场 / 4,412,733 条，失败 0 场，done 59363→59793，未归档 1384→118（剩余为 12-30/31 新下播待触发 + 1 个 24h 监控房在录） |
+
 - 2026-12-31 01:12 风控期间不再误判下播（1.0.8）：① controller 记住上一轮 want（`_last_want`），`risk_gate_active()`（-412/-352 触发后 60s）时把上一轮在 want、本轮缺失的房间补回，避免 停→开→停 循环（用户要求“-412 时 want 沿用上一轮”）；② `_recheck_rooms` 在风控门激活时直接返回空集合（不做 room_init 复核、不写 dead）；③ 实测：controller 重启后日志 `[want] 风控门激活，沿用上一轮 31 个房间`，realtime 从 37 恢复到 113/128，无新停开循环。已推送 |
 
 - 2026-12-31 01:00 风控降频与红卡（1.0.7）：① 静默房历史补拉 `HISTORY_KEEPALIVE_INTERVAL` 30s→60s；② 新增全局风控门 `bili_api.risk_gate_*`（-412/-352/HTTP412/429 触发后 60s 内 controller 不查状态接口、ws_recorder 不补拉历史）；③ 连接失败不再报灰 `disconnected` 糊弄：`_safe_state("history")` 直接红卡（含 GaiaRiskError、连续失败、连不上且历史无新弹幕也不再报蓝 silent，只有 WS 真连上才允许 silent）。已重启 worker/controller 验证 |

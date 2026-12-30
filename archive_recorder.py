@@ -159,8 +159,19 @@ def _acquire_archive_lock(wait_sec: int = 300) -> bool:
             try:
                 pid = int((open(ARCHIVE_LOCK, encoding="utf-8").read() or "0").strip())
                 if pid > 0:
-                    os.kill(pid, 0)      # 只看进程在不在
-                    alive = True
+                    # Windows 上 os.kill(pid, 0) 不可靠（可能误判活/死），改用 OpenProcess
+                    if os.name == "nt":
+                        import ctypes as _ct
+                        _k = _ct.windll.kernel32
+                        _h = _k.OpenProcess(0x1000, False, int(pid))
+                        if _h:
+                            _c = _ct.c_ulong(0)
+                            _ok = _k.GetExitCodeProcess(_h, _ct.byref(_c))
+                            _k.CloseHandle(_h)
+                            alive = bool(_ok) and _c.value == 259
+                    else:
+                        os.kill(pid, 0)
+                        alive = True
             except (ValueError, OSError):
                 alive = False
             if not alive:
@@ -485,7 +496,7 @@ def main(argv=None) -> int:
         stop_ms = _to_ms(r["ended_at"])
         dt = datetime.fromtimestamp(r["server_start"] or 0, TZ)
         title = (r["title"] or "").strip()
-        safe = re.sub(r'[\\/:*?"<>|]', "_", title)[:60].strip().strip(".").strip() or TITLE_FALLBACK
+        safe = re.sub(r'[\\/:*?"<>|\r\n\t]', "_", title)[:60].strip().strip(".").strip() or TITLE_FALLBACK
         base_name = f"{dt:%Y-%m-%d %H-%M-%S} {safe}"
         # 同名目录若装的是同一场（live_id 相同）→ 复用，别开 (2) 副本：
         # 之前归档中途崩溃时目录已写、state.db 没插，重跑开新目录会把
@@ -567,29 +578,44 @@ def main(argv=None) -> int:
         except Exception:
             pass
         if not cover_url:
+            # 2026-12-31：封面兜底请求曾把整个归档卡死在 -412 风控的域名上
+            # （第一场没有 cover_url -> op.open 卡住 -> 1396 场归档一动不动）。
+            # 改成子线程 + 总时限 8 秒，拉不到就跳过（封面留空，不影响归档进索引）。
             try:
-                import urllib.request
-                # 无 cookie 会触发 -352 风控，必须带录制端的登录态
-                ck = ""
-                try:
-                    ck = json.load(open(REC_CONFIG,
-                                        encoding="utf-8")).get("cookie", "")
-                except Exception:
-                    pass
-                h = {"User-Agent": "Mozilla/5.0", "Referer": f"https://live.bilibili.com/{r['room_id']}"}
-                if ck:
-                    h["Cookie"] = ck
-                req = urllib.request.Request(
-                    f"https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id={r['room_id']}",
-                    headers=h)
-                op = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-                with op.open(req, timeout=10) as resp:
-                    d = json.loads(resp.read().decode("utf-8", "replace"))
-                if int(d.get("code") or 0) == 0:
-                    data = d.get("data") or {}
-                    cover_url = (data.get("cover") or (data.get("room_info") or {}).get("cover") or "")
-                    if cover_url.startswith("//"):
-                        cover_url = "https:" + cover_url
+                import threading as _th
+                _res = {}
+
+                def _fetch_cover():
+                    try:
+                        import urllib.request as _u
+                        ck = ""
+                        try:
+                            ck = json.load(open(REC_CONFIG, encoding="utf-8")).get("cookie", "")
+                        except Exception:
+                            pass
+                        h = {"User-Agent": "Mozilla/5.0",
+                             "Referer": f"https://live.bilibili.com/{r['room_id']}"}
+                        if ck:
+                            h["Cookie"] = ck
+                        req = _u.Request(
+                            f"https://api.live.bilibili.com/xlive/web-room/v1/index/getInfoByRoom?room_id={r['room_id']}",
+                            headers=h)
+                        op = _u.build_opener(_u.ProxyHandler({}))
+                        with op.open(req, timeout=6) as resp:
+                            d = json.loads(resp.read().decode("utf-8", "replace"))
+                        if int(d.get("code") or 0) == 0:
+                            data = d.get("data") or {}
+                            _res["cover"] = (data.get("cover")
+                                             or (data.get("room_info") or {}).get("cover") or "")
+                    except Exception:
+                        pass
+
+                _t = _th.Thread(target=_fetch_cover, daemon=True)
+                _t.start()
+                _t.join(8.0)
+                cover_url = _res.get("cover") or ""
+                if cover_url.startswith("//"):
+                    cover_url = "https:" + cover_url
             except Exception:
                 pass
         time.sleep(0.2)
