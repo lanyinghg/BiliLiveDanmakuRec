@@ -324,6 +324,8 @@ class Controller:
         # 关注在播数量的上次日志签名，避免每轮 15 秒刷同一行
         self._last_follow_sig = None
         self._follow_failed = False          # live_now 本轮是否拉取失败
+        # -412 时 want 沿用上一轮（2026-12-31 用户要求）：room_id -> want dict
+        self._last_want: dict[int, dict] = {}
         # 兜底复核结论：room_init 确认已下播的 room_id（只在 _follow_failed 时非空）
         self._dead_fallback: set[int] = set()
         self._room_probe: dict[int, tuple] = self._load_probe()
@@ -1707,6 +1709,9 @@ class Controller:
         返回「确认已下播」的 room_id 集合（`live_status != 1`，含 2=轮播：主播已经下播了）。
         """
         now = time.time()
+        # 2026-12-31 用户要求：-412 风控门激活时不做 room_init 复核（不写 dead、不请求）
+        if risk_gate_active():
+            return set()
         # 风控退避：`room_init` 正常时 0.4 次/秒没问题，但整个 IP 被打进风控后
         # 每个请求都回 -352/-412，继续打只会把冷却时间拖得更长（连 WS 鉴权都会被拒，
         # 表现为「房间在录但一条弹幕也收不到」）。这里一旦连着遇到错误就停 10 分钟。
@@ -2608,6 +2613,23 @@ class Controller:
             if r and not st.get("live_key") and r.get("live_key"):
                 st["live_key"] = r.get("live_key")
 
+        # 2026-12-31 用户要求：-412 时 want 沿用上一轮。
+        # 风控门激活说明状态接口刚被 -412/-352 打过，此刻的查询结果不可信
+        # （src_live/watch 可能空）——不能因此把在播的房间踢出 want，
+        # 否则 worker 会 _stop_room，下一轮接口恢复又 _start_room（停→开→停循环）。
+        # 这里只补回「上一轮在 want 里、本轮不在」的房间，保留上一轮的完整资料。
+        try:
+            if risk_gate_active() and self._last_want:
+                _back = 0
+                for _rid, _st in self._last_want.items():
+                    if _rid not in want and (_st.get("source") or "") != "discover":
+                        want[_rid] = dict(_st)
+                        _back += 1
+                if _back and now - float(getattr(self, "_want_hold_log_at", 0) or 0) > 60:
+                    self._want_hold_log_at = now
+                    self.log("[want] 风控门激活，沿用上一轮 %d 个房间（-412 不踢在播房）" % _back)
+        except Exception:
+            pass
         stopped: dict[str, str] = {}
         # 复核结论兜底：`live_now` 有延迟（刚下播、轮播都还算"在播"），
         # 所以列表里留着的房间不一定真的在播。room_init 说下播的剔掉；
@@ -2773,6 +2795,11 @@ class Controller:
                      % (len(want), len(rec), len(stopped)))
         else:
             _atomic_json(self.desired_file, snap)
+            # 记住本轮 want（-412 时沿用；只记非 discover 的，discover 房不算“自己发现”的）
+            try:
+                self._last_want = {int(r): dict(w) for r, w in want.items()}
+            except Exception:
+                pass
             if stopped:
                 self.log("[对齐] 计划停止 %d 个：%s"
                          % (len(stopped), ", ".join(list(stopped)[:6])))

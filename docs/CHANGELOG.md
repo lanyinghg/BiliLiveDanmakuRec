@@ -4,6 +4,8 @@
 > 一句话索引见 [UPDATE_LOG.md](./UPDATE_LOG.md)；Bug 修复与踩坑复盘见 [BUGFIX_LOG.md](./BUGFIX_LOG.md)。
 > 文档中的「CHANGELOG 0.7.x」都指向这里的编号。
 
+- 2026-12-31 01:12 风控期间不再误判下播（1.0.8）：① controller 记住上一轮 want（`_last_want`），`risk_gate_active()`（-412/-352 触发后 60s）时把上一轮在 want、本轮缺失的房间补回，避免 停→开→停 循环（用户要求“-412 时 want 沿用上一轮”）；② `_recheck_rooms` 在风控门激活时直接返回空集合（不做 room_init 复核、不写 dead）；③ 实测：controller 重启后日志 `[want] 风控门激活，沿用上一轮 31 个房间`，realtime 从 37 恢复到 113/128，无新停开循环。已推送 |
+
 - 2026-12-31 01:00 风控降频与红卡（1.0.7）：① 静默房历史补拉 `HISTORY_KEEPALIVE_INTERVAL` 30s→60s；② 新增全局风控门 `bili_api.risk_gate_*`（-412/-352/HTTP412/429 触发后 60s 内 controller 不查状态接口、ws_recorder 不补拉历史）；③ 连接失败不再报灰 `disconnected` 糊弄：`_safe_state("history")` 直接红卡（含 GaiaRiskError、连续失败、连不上且历史无新弹幕也不再报蓝 silent，只有 WS 真连上才允许 silent）。已重启 worker/controller 验证 |
 
 - 2026-12-27 自愈加固（1.0.6）：① 新增 `watchdog_tick.py`（一次性检查：8787 无监听→start_backend.py 起 webapp；心跳过期→/api/recorder/start；worker 活但 controller 死→直接起 controller；验证过能拉起）；② 登录自启：HKCU\...\Run 写 `BiliLiveDanmakuRec-Watchdog`（pythonw -u watchdog.py）；③ 计划任务注册（schtasks / Register-ScheduledTask）被沙盒权限拦（Access Denied），改用 Run 键 + 独立 watchdog；④ 发现 08:51 又发生一次四进程被杀，tick 试跑将其救回（tick 有效）。注意：整组被杀时 watchdog 也死，只能靠登录自启 Run 键或手动重启恢复 |
