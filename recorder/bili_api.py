@@ -161,6 +161,46 @@ def _clear_risk(k=None) -> None:
         r["sig"] = ""
 
 
+# ---------------------------------------------------------------- 全局风控门（2026-12-31）
+# 用户要求：连续 -412/-352 时暂停「状态轮询 + 历史补拉」1 分钟，别自己继续往上撞。
+# 这是进程级、跨账号的：一个接口被风控说明本机 IP 已经被盯上，所有账号一起停。
+_RISK_GATE = {"until": 0.0, "code": 0, "at": 0.0, "hits": 0}
+RISK_GATE_SECONDS = 60.0
+
+
+def risk_gate_hit(code) -> None:
+    """记录一次 -412/-352：从现在起 RISK_GATE_SECONDS 内暂停轮询与补拉。"""
+    try:
+        c = int(code or 0)
+    except (TypeError, ValueError):
+        return
+    if c not in (-412, -352):
+        return
+    import time as _t
+    with _CONNECT_LOCK:
+        _RISK_GATE["until"] = max(float(_RISK_GATE.get("until") or 0), _t.time() + RISK_GATE_SECONDS)
+        _RISK_GATE["code"] = c
+        _RISK_GATE["at"] = _t.time()
+        _RISK_GATE["hits"] = int(_RISK_GATE.get("hits") or 0) + 1
+
+
+def risk_gate_active() -> bool:
+    """当前是否处于风控暂停窗口内。"""
+    import time as _t
+    return _t.time() < float(_RISK_GATE.get("until") or 0)
+
+
+def risk_gate_info() -> dict:
+    """给 UI/调试用：{active, code, until, hits}。"""
+    import time as _t
+    now = _t.time()
+    return {"active": now < float(_RISK_GATE.get("until") or 0),
+            "code": int(_RISK_GATE.get("code") or 0),
+            "until": float(_RISK_GATE.get("until") or 0),
+            "left": max(0.0, float(_RISK_GATE.get("until") or 0) - now),
+            "hits": int(_RISK_GATE.get("hits") or 0)}
+
+
 def _cred_signature(cookie: str) -> str:
     import hashlib
     return hashlib.md5((cookie or "").encode("utf-8")).hexdigest()
@@ -259,6 +299,10 @@ class BiliApi:
         for i in range(retries + 1):
             try:
                 data, _hdrs = self._get_raw(url)
+                try:
+                    risk_gate_hit((data or {}).get("code"))
+                except Exception:
+                    pass
                 return data
             except Exception as e:      # 网络抖动直接重试，别把上层搞挂
                 last = e
@@ -276,10 +320,20 @@ class BiliApi:
                     self._last_resp_headers = resp.headers
                     return json.loads(resp.read().decode("utf-8", "replace")), resp.headers
             except urllib.error.HTTPError as e:
+                # HTTP 412（Precondition Failed）/ 429：风控。触发全局风控门（2026-12-31）
+                try:
+                    if int(getattr(e, "code", 0) or 0) in (412, 429):
+                        risk_gate_hit(-412)
+                except Exception:
+                    pass
                 # HTTP 错误码下 body 也可能是 JSON（风控接口有时这么返回）
                 try:
                     data = json.loads(e.read().decode("utf-8", "replace"))
                     self._last_resp_headers = e.headers
+                    try:
+                        risk_gate_hit((data or {}).get("code"))
+                    except Exception:
+                        pass
                     return data, e.headers
                 except Exception:
                     last = e

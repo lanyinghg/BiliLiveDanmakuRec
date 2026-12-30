@@ -38,7 +38,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 sys.path.insert(0, ROOT)
-from bili_api import BiliApi  # noqa: E402
+from bili_api import risk_gate_active, risk_gate_info,  BiliApi  # noqa: E402
 
 # 多账号：与 monitor / webapp 同一套账号配置语义（accounts 列表；无则回退单账号）。
 # 账号的唯一标识是 B 站 UID（数字）；备注名只用于展示，不再有人工的 default id。
@@ -1288,10 +1288,20 @@ class Controller:
             slot["cache"] = {}
             return {}
         now = time.time()
+        # 2026-12-31 用户要求：连续 -412/-352 触发全局风控门 → 1 分钟内不再查状态接口
+        if risk_gate_active():
+            _g = risk_gate_info()
+            if now - float(slot.get("_gate_log_at") or 0) > 20:
+                slot["_gate_log_at"] = now
+                self.log("[%s] 风控暂停中（-%s，还剩 %.0fs），本轮不查状态接口"
+                         % (label, _g.get("code"), _g.get("left") or 0))
+        else:
+            interval = max(base, int(slot["backoff"] or 0))
+            _gate_ok = True
         base = max(10, int(self.cfg.get(kind + "_alive_interval", 60) or 0) or 60)
         interval = max(base, int(slot["backoff"] or 0))
         cache = slot["cache"]
-        if now - float(slot["at"] or 0) >= interval:
+        if (not risk_gate_active()) and now - float(slot["at"] or 0) >= interval:
             try:
                 got = self.api.live_status(sorted(targets)) or {}
             except Exception as e:
@@ -1446,6 +1456,14 @@ class Controller:
             return {}
         now = time.time()
         prev = getattr(self, "_batch_live_state", None) or {}
+        # 2026-12-31 风控门：激活时直接返回旧缓存，不打状态接口
+        if risk_gate_active():
+            if now - float(prev.get("_gate_log_at") or 0) > 20:
+                prev["_gate_log_at"] = now
+                _g = risk_gate_info()
+                self.log("[批量] 风控暂停中（-%s，还剩 %.0fs），本轮不查状态接口"
+                         % (_g.get("code"), _g.get("left") or 0))
+            return dict(prev.get("cache") or {})
         base = max(10, int(self.cfg.get("batch_alive_interval", 30) or 30))
         interval = max(base, int(prev.get("backoff") or 0))
         if now < float(prev.get("next_at") or 0):

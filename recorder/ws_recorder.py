@@ -15,7 +15,7 @@ import time
 import websocket
 
 import proto
-from bili_api import UA, GaiaRiskError
+from bili_api import UA, GaiaRiskError, risk_gate_active
 
 # 原版 DanmakuClient.ts：
 #   LIVEWS_HEARTBEAT_TIMEOUT_MS = 45_000  →  45s 没收到心跳回包就关连接重连
@@ -38,7 +38,7 @@ HISTORY_PULL_MIN_GAP = 20.0         # 秒：开播/重连补拉的最小间隔�
 # （room 1992279553 实测反复卡住），run 循环推不动 → 开播补拉之后就再也不补。
 # 起一条与实时连接完全解耦的定时器线程，房间静默时周期性拉历史兜底：
 # gethistory 是独立 HTTP 接口，不经 danmu_info 的排队锁，卡鉴权也能拿到弹幕。
-HISTORY_KEEPALIVE_INTERVAL = 30.0   # 秒：保底补拉的周期（静默时才拉）
+HISTORY_KEEPALIVE_INTERVAL = 60.0   # 秒：保底补拉的周期（静默时才拉）；2026-12-31 从 30 拉到 60 降负载
 HISTORY_KEEPALIVE_IDLE = 45.0       # 秒：距上次实时内容事件超过它才算「静默」，触发补历史
 HISTORY_FRESH_MAX_AGE = 300.0       # 秒：历史弹幕里最新一条距今不超过它，才算「历史在出新弹幕」
                                     #     （安静房间历史接口也返回旧的 50 条，不能误判成实时坏了）
@@ -122,6 +122,9 @@ class RoomRecorder:
         返回本次拉到的弹幕列表（供保底线程判断「历史是否仍在出新弹幕」）。
         """
         now = time.time()
+        # 2026-12-31 风控门：-412/-352 触发后 1 分钟内暂停历史补拉，别继续往上撞
+        if risk_gate_active():
+            return []
         if now - self._last_history_at < (HISTORY_PULL_MIN_GAP if min_gap is None else min_gap):
             return []
         self._last_history_at = now
@@ -264,9 +267,16 @@ class RoomRecorder:
                 return False
             recent = self._recent_history(since)
             if not recent:
-                self.log(f"[{self.room_id}] {why}；历史接口也无新弹幕，按安静房间继续实时连接")
-                self._safe_state("silent", room_id=self.room_id,
-                                 reason="连上弹幕服务器但实时静默；历史接口也无新弹幕（安静直播间）")
+                # 2026-12-31 用户要求：连不上就是连不上(红)，别用安静蓝卡糊弄。
+                # 只有真的连着 WS 才允许报 silent；连不上直接 history 红。
+                if self._ws_connected:
+                    self.log(f"[{self.room_id}] {why}；历史接口也无新弹幕，按安静房间继续实时连接")
+                    self._safe_state("silent", room_id=self.room_id,
+                                     reason="连上弹幕服务器但实时静默；历史接口也无新弹幕（安静直播间）")
+                else:
+                    self.log(f"[{self.room_id}] {why}；历史接口也无新弹幕 → 连不上就是连不上，报红")
+                    self._safe_state("history", room_id=self.room_id,
+                                     reason=why + "；历史接口也无新弹幕")
                 return False
             self._fallback_state = "fake_silent" if self._ws_connected else "history"
             self._fallback_reason = why + "；历史接口仍有新弹幕"
@@ -541,11 +551,14 @@ class RoomRecorder:
                         self.log(f"[{self.room_id}] 实时鉴权被风控（{str(e)[:60]}…）")
                         self._ws_connected = False
                         self._fallback_state = "history"   # 风控=真连不上(红)，不是伪安静
-                        self._safe_state("disconnected", room_id=self.room_id, reason=str(e))
+                        self._safe_state("history", room_id=self.room_id,
+                                         reason=f"实时鉴权被风控：{str(e)[:120]}")
                         self._history_mode(reason="实时鉴权被风控")
                     else:
                         self.log(f"[{self.room_id}] 连接中断：{e}，{backoff}s 后重连")
-                        self._safe_state("disconnected", room_id=self.room_id, reason=str(e))
+                        # 2026-12-31 用户要求：连接失败直接变红(history)，不要灰/蓝误导。
+                        self._safe_state("history", room_id=self.room_id,
+                                         reason=f"连接弹幕服务器失败：{str(e)[:120]}")
                         # 连续连不上（例如被风控掐掉 WS 链路）也探测历史接口
                         now = time.time()
                         if not fail_since:
