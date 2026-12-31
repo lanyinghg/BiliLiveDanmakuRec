@@ -2349,16 +2349,24 @@ class Controller:
         self._pending_discover = still
         return bad
 
-    def _last_event_ts(self, live_keys: list[str]) -> dict[str, int]:
-        """live_key → 最后一条事件的时间戳（毫秒）。走 idx_ev_live(live_key, ts)。"""
+    def _last_event_ts(self, live_keys: list[str], content_only: bool = True) -> dict[str, int]:
+        """live_key → 最后一条事件的时间戳（毫秒）。走 idx_ev_live(live_key, ts)。
+
+        2026-12-31 22:59：默认只算「内容事件」（type != 4 进场）——和 monitor._on_event
+        的「内容事件」口径一致（弹幕/礼物/舰长/SC）。进场不算互动：主播下播后观众
+        仍会陆续进场、B 站也继续推进场消息，之前没过滤 type=4 → 「10 分钟无互动」
+        永远不触发（1967212929_1798626075：21:40 后没弹幕，但进场到 22:58 还有）。
+        传 content_only=False 可要旧行为（全类型）。
+        """
         out: dict[str, int] = {}
         keys = [k for k in live_keys if k]
         for i in range(0, len(keys), 80):
             chunk = keys[i:i + 80]
             ph = ",".join("?" * len(chunk))
-            rows = self._q("SELECT live_key, MAX(ts) FROM events "
-                           "WHERE live_key IN (%s) GROUP BY live_key" % ph,
-                           tuple(chunk))
+            sql = ("SELECT live_key, MAX(ts) FROM events "
+                   "WHERE live_key IN (%s)%s GROUP BY live_key"
+                   % (ph, " AND type<>4" if content_only else ""))
+            rows = self._q(sql, tuple(chunk))
             for lk, ts in rows:
                 out[str(lk)] = int(ts or 0)
         return out
