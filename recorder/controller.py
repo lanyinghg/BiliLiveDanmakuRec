@@ -208,6 +208,10 @@ DISC_ROUND_DEFAULT = 300
 # 接口说下播、但库里最近还有内容事件时的宽限。必须和 monitor 的下播复查
 # （RECHECK_SEC=60）一致，否则判定要白等两分钟才轮到「静默够久」。
 CONTENT_GRACE_SEC = 60
+# 2026-12-31：风控门激活时 want 沿用上一轮的最长时间（秒）；超时后停止沿用，避免全下播也不踢
+WANT_HOLD_MAX = 600
+# 2026-12-31 用户要求：所有房间连续 N 秒无任何互动就断开（默认 600；0=关）
+CONTROLLER_IDLE_TIMEOUT = 600
 
 
 def _probe_dead(v, live_key: str, now: float,
@@ -1709,9 +1713,9 @@ class Controller:
         返回「确认已下播」的 room_id 集合（`live_status != 1`，含 2=轮播：主播已经下播了）。
         """
         now = time.time()
-        # 2026-12-31 用户要求：-412 风控门激活时不做 room_init 复核（不写 dead、不请求）
-        if risk_gate_active():
-            return set()
+        # 2026-12-31 22:16 修：风控门激活时**不能**直接 return set()。
+        # 之前这样写 → room_init 被 -412 时门一直开 → 永不复核 → 下播房永不停。
+        # 现在让复核继续：room_init 若 -412 会自动退到 getInfoByRoom（该接口可用）。
         # 风控退避：`room_init` 正常时 0.4 次/秒没问题，但整个 IP 被打进风控后
         # 每个请求都回 -352/-412，继续打只会把冷却时间拖得更长（连 WS 鉴权都会被拒，
         # 表现为「房间在录但一条弹幕也收不到」）。这里一旦连着遇到错误就停 10 分钟。
@@ -2411,6 +2415,51 @@ class Controller:
             self.log("[闲置] 断开 %d 个寻播房（连续 %d 秒无任何互动）：%s"
                      % (len(dead), timeout, ", ".join(dead[:8])))
 
+    def _trim_idle_all(self, want: dict[int, dict],
+                       stopped: dict[str, str]) -> None:
+        """所有房间连续 N 秒无任何互动就断开（2026-12-31 用户要求，默认 600 秒）。
+
+        规则来源：用户原话「达到十分钟没有任何互动信息的直接断开」。
+        与 `_trim_idle_discover`（只管寻播房、并写入永久闲置表）不同：
+          · 覆盖所有来源（关注/名单/寻播）—— 24h 监控房（source=watch）不参与
+            （它是网页显式加的长期目标，本来就没互动也保持连接）；
+          · 断开不写 `_idle` / `_seen` 永久表 —— 关注房下次开播还能被 `_start_room` 选中；
+            只在本轮 `stopped` 里给出「N 分钟无互动」原因让 worker 停掉。
+        判定基准取 max(最后事件时间, 开播时间)：
+          · 刚开播不满一个窗口的房间不判；
+          · 有 live_key 才判（还没被 worker 打开的房间没数据，不能凭空断开）。
+        """
+        timeout = int(self.cfg.get("controller_idle_timeout", CONTROLLER_IDLE_TIMEOUT) or 0)
+        if timeout <= 0:
+            return
+        now = time.time()
+        cands: dict[int, dict] = {}
+        for rid, st in want.items():
+            if (st.get("source") or "") == "watch":
+                continue
+            started = int(st.get("server_start") or 0)
+            if started <= 0 or now - started < timeout:
+                continue                    # 开播还不满一个窗口
+            if not st.get("live_key"):
+                continue                    # 还没开起来，无数据可判
+            cands[rid] = st
+        if not cands:
+            return
+        last = self._last_event_ts([st.get("live_key") for st in cands.values()])
+        dead: list[str] = []
+        for rid, st in list(cands.items()):
+            lk = st.get("live_key")
+            base_ms = max(int(last.get(lk) or 0),
+                          int(st.get("server_start") or 0) * 1000)
+            idle = now - base_ms / 1000.0
+            if idle >= timeout:
+                stopped[str(rid)] = "%d 分钟无互动" % (timeout // 60)
+                want.pop(rid, None)
+                dead.append("%s(%s)" % (st.get("uname") or rid, int(idle)))
+        if dead:
+            self.log("[闲置] 断开 %d 个房间（连续 %d 秒无任何互动）：%s"
+                     % (len(dead), timeout, ", ".join(dead[:8])))
+
     # ------------------------------------------------------ 容量收敛（按优先级）
     def _trim_capacity(self, want: dict[int, dict], stopped: dict[str, str]) -> None:
         """超过总容量就收敛：按「优先级从低到高」砍。
@@ -2618,7 +2667,24 @@ class Controller:
         # （src_live/watch 可能空）——不能因此把在播的房间踢出 want，
         # 否则 worker 会 _stop_room，下一轮接口恢复又 _start_room（停→开→停循环）。
         # 这里只补回「上一轮在 want 里、本轮不在」的房间，保留上一轮的完整资料。
+        # 2026-12-31 22:16 修：沿用不能永久（门开着就一直沿用 → 全下播也不踢）。
+        # 只允许「连续沿用」最多 WANT_HOLD_MAX 秒；超时后停止沿用、清空 _last_want，
+        # 让 want 回到真实查询结果（变少 → 下播房被踢走归档）。
         try:
+            _holding = risk_gate_active() and bool(self._last_want)
+            if not _holding:
+                self._want_hold_since = 0.0
+            else:
+                if not self._want_hold_since:
+                    self._want_hold_since = now
+                if now - self._want_hold_since > WANT_HOLD_MAX:
+                    # 沿用超时：不再沿用（放弃上一轮快照，让真实查询决定）
+                    self._want_hold_since = 0.0
+                    self._last_want = {}
+                    if now - float(getattr(self, "_want_hold_log_at", 0) or 0) > 60:
+                        self._want_hold_log_at = now
+                        self.log("[want] 沿用上一轮已超时 %ds，停止沿用（按真实查询结果，允许踢下播房）"
+                                 % int(WANT_HOLD_MAX))
             if risk_gate_active() and self._last_want:
                 _back = 0
                 for _rid, _st in self._last_want.items():
@@ -2690,6 +2756,7 @@ class Controller:
 
         # 先断闲置的寻播房，再谈容量：闲置房本来就该出局，先砍掉可能就不超限了
         self._trim_idle_discover(want, stopped)
+        self._trim_idle_all(want, stopped)
         self._trim_capacity(want, stopped)
 
         slots = max_rooms - len(want) if max_rooms > 0 else 0
